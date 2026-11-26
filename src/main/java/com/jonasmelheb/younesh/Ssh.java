@@ -97,8 +97,14 @@ final class Ssh {
 
   static String commandLine(Store.SshRef c) {
     List<String> parts = new ArrayList<>(List.of("ssh"));
-    for (String a : args(c, List.of())) if (!a.equals("--")) parts.add(a.matches(".*[\\s\"'].*") ? "\"" + a + "\"" : a);
+    for (String a : args(c, List.of())) if (!a.equals("--")) parts.add(quote(a));
     return String.join(" ", parts);
+  }
+
+  // Un argument qui contient " est mis entre apostrophes (PowerShell et bash le lisent tel quel), sinon entre guillemets.
+  private static String quote(String a) {
+    if (a.contains("\"")) return "'" + a.replace("'", "'\\''") + "'";
+    return a.matches("(?s).*[\\s'].*") ? "\"" + a + "\"" : a;
   }
 
   // ---------- Connexions ----------
