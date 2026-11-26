@@ -64,6 +64,15 @@ class SshTest {
   }
 
   @Test
+  void commandLineUsesApostrophesForArgumentsWithQuotes() {
+    Store.SshRef c = ref("", "h", "");
+    c.options = "-o 'RemoteCommand=echo \"hi\"'";
+    assertEquals("ssh -o 'RemoteCommand=echo \"hi\"' h", Ssh.commandLine(c));
+    c.options = "-o X=l'a\"b";
+    assertEquals("ssh -o 'X=l'\\''a\"b' h", Ssh.commandLine(c));
+  }
+
+  @Test
   void readSplitsUserAndPortPastedInTheHost() {
     Store.SshRef c = Ssh.read(" ", " moi@srv:2222 ", "", " key ", " jump ", " -A ");
     assertEquals("moi", c.user);
