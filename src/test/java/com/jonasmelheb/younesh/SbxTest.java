@@ -1,0 +1,247 @@
+package com.jonasmelheb.younesh;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SbxTest {
+  private static final Shells.Shell BASH = new Shells.Shell("bash", "bash", "/bin/bash", List.of("-l"), "posix");
+  private static final Shells.Shell PWSH = new Shells.Shell("pwsh", "PowerShell 7", "pwsh.exe", List.of("-NoLogo"), "powershell");
+
+  @TempDir
+  Path dir;
+
+  // ---------- slug ----------
+
+  @Test
+  void slugLowercasesAndReplacesSeparators() {
+    assertEquals("mon-projet", Sbx.slug("Mon Projet"));
+    assertEquals("a-b", Sbx.slug("  --a__b--  "));
+  }
+
+  @Test
+  void slugRemovesAccents() {
+    assertEquals("elephant-rose", Sbx.slug("Éléphant Rose !"));
+  }
+
+  @Test
+  void slugFallsBackToProjet() {
+    assertEquals("projet", Sbx.slug(null));
+    assertEquals("projet", Sbx.slug(""));
+    assertEquals("projet", Sbx.slug("!!!"));
+  }
+
+  // ---------- fill ----------
+
+  @Test
+  void fillReplacesKnownVariables() {
+    assertEquals("sbx run --name=demo \"C:\\x\"", Sbx.fill("sbx run --name={projet} {dossier}", Map.of("projet", "demo", "dossier", "\"C:\\x\"")));
+  }
+
+  @Test
+  void fillKeepsUnknownVariablesAndSecrets() {
+    assertEquals("a {inconnu} b {secret:TOKEN}", Sbx.fill("a {inconnu} b {secret:TOKEN}", Map.of("projet", "demo")));
+  }
+
+  @Test
+  void fillInsertsValuesLiterally() {
+    assertEquals("x $1 \\y", Sbx.fill("x {projet}", Map.of("projet", "$1 \\y")));
+  }
+
+  // ---------- configuration ----------
+
+  @Test
+  void defaultsAreTheBuiltInConfig() {
+    Sbx.Config cfg = Sbx.defaults();
+    assertEquals("younesh-sbx", cfg.format);
+    assertEquals(1, cfg.version);
+    assertEquals("sbx run --name={projet} --clone claude .", cfg.cli.create);
+    assertEquals("sbx run --name={projet}", cfg.cli.open);
+    assertEquals("sbx exec -it {projet} bash -lc \"{script}\"", cfg.cli.exec);
+    assertEquals("sbx rm {projet}", cfg.cli.remove);
+    assertEquals(List.of("version", "login", "network"), cfg.setup.stream().map(s -> s.id).toList());
+    assertEquals(List.of("claude-update", "tz"), cfg.installs.stream().map(i -> i.id).toList());
+  }
+
+  @Test
+  void configUsesDefaultsWhenNothingIsSaved() {
+    Sbx.Config cfg = Sbx.config(new Store.Settings());
+    assertEquals("sbx rm {projet}", cfg.cli.remove);
+  }
+
+  @Test
+  void configKeepsTheSavedOneAndMigratesTheDeprecatedOpen() {
+    Store.Settings st = new Store.Settings();
+    st.sbx = Sbx.defaults();
+    st.sbx.cli.open = " sbx run {projet} ";
+    Sbx.Config cfg = Sbx.config(st);
+    assertSame(st.sbx, cfg);
+    assertEquals("sbx run --name={projet}", cfg.cli.open);
+  }
+
+  @Test
+  void problemAcceptsTheDefaultConfig() {
+    assertNull(Sbx.problem(new Gson().toJsonTree(Sbx.defaults())));
+  }
+
+  @Test
+  void problemRejectsNonObjects() {
+    assertEquals("Le fichier doit contenir un objet JSON.", Sbx.problem(null));
+    assertEquals("Le fichier doit contenir un objet JSON.", Sbx.problem(JsonParser.parseString("[]")));
+  }
+
+  @Test
+  void problemNamesTheFirstMissingCommand() {
+    assertEquals("Il manque la commande cli.create.", Sbx.problem(JsonParser.parseString("{}")));
+    assertEquals("Il manque la commande cli.open.", Sbx.problem(JsonParser.parseString("{\"cli\": {\"create\": \"c\", \"open\": 3}}")));
+  }
+
+  @Test
+  void problemRequiresScriptInExec() {
+    String json = "{\"cli\": {\"create\": \"c\", \"open\": \"o\", \"exec\": \"e\", \"remove\": \"r\"}, \"setup\": [], \"installs\": []}";
+    assertEquals("cli.exec doit contenir {script}.", Sbx.problem(JsonParser.parseString(json)));
+  }
+
+  @Test
+  void problemChecksSetupAndInstallLists() {
+    String cli = "\"cli\": {\"create\": \"c\", \"open\": \"o\", \"exec\": \"e {script}\", \"remove\": \"r\"}";
+    assertEquals("« setup » doit être une liste.", Sbx.problem(JsonParser.parseString("{" + cli + ", \"setup\": {}, \"installs\": []}")));
+    assertEquals("Chaque élément de « installs » doit avoir id, label et script.",
+      Sbx.problem(JsonParser.parseString("{" + cli + ", \"setup\": [], \"installs\": [{\"id\": \"a\", \"label\": \"A\"}]}")));
+    assertNull(Sbx.problem(JsonParser.parseString("{" + cli + ", \"setup\": [{\"id\": \"s\", \"label\": \"S\", \"cmd\": \"x\"}], \"installs\": []}")));
+  }
+
+  // ---------- scripts d'installation ----------
+
+  @Test
+  void innerScriptUnwrapsSbxExecWithShell() {
+    assertEquals("apt install x", Sbx.innerScript("sbx exec -it demo bash -lc 'apt install x'"));
+    assertEquals("echo \"hi\"", Sbx.innerScript("  sbx exec demo sh -c \"echo \"hi\"\""));
+  }
+
+  @Test
+  void innerScriptDropsSbxExecPrefix() {
+    assertEquals("claude update", Sbx.innerScript("sbx exec -it demo claude update"));
+  }
+
+  @Test
+  void innerScriptKeepsOtherLines() {
+    assertEquals("echo a\n\ncd /tmp", Sbx.innerScript("echo a\n\nsbx exec -it demo cd /tmp"));
+  }
+
+  @Test
+  void installCommandEncodesTheScriptInBase64() {
+    Sbx.Install it = new Sbx.Install();
+    it.id = "up";
+    it.label = "Mettre \"à jour\"";
+    it.script = "sbx exec -it demo claude update";
+    String cmd = Sbx.installCommand(Sbx.defaults(), "demo", List.of(it));
+
+    Matcher m = Pattern.compile("^sbx exec -it demo bash -lc \"echo (\\S+) \\| base64 -d > /tmp/younesh-install\\.sh && bash /tmp/younesh-install\\.sh\"$").matcher(cmd);
+    assertTrue(m.matches(), cmd);
+    String script = new String(Base64.getDecoder().decode(m.group(1)), StandardCharsets.UTF_8);
+    assertEquals(String.join("\n",
+      "set -e",
+      "echo; echo \"==> Mettre à jour\"",
+      "claude update",
+      "echo; echo \"==> Installation terminée. Relance Claude : clic droit sur la sandbox, Rouvrir Claude.\""), script);
+  }
+
+  // ---------- démarrage ----------
+
+  private Store.Session session(boolean created) {
+    Store.Session s = new Store.Session();
+    s.kind = "sandbox";
+    s.cwd = dir.toString();
+    s.sbx = new Store.SbxRef("demo", created);
+    return s;
+  }
+
+  @Test
+  void startupCreatesWithoutCloneOutsideAGitRepo() {
+    assertEquals("sbx run --name=demo claude .", Sbx.startup(Sbx.defaults(), session(false), BASH));
+  }
+
+  @Test
+  void startupCreatesWithCloneInAGitRepo() throws IOException {
+    Files.createDirectory(dir.resolve(".git"));
+    assertEquals("sbx run --name=demo --clone claude .", Sbx.startup(Sbx.defaults(), session(false), BASH));
+  }
+
+  @Test
+  void startupAddsTheChosenImage() throws IOException {
+    Files.createDirectory(dir.resolve(".git"));
+    Store.Session s = session(false);
+    s.sbx.image = "docker/sandbox:1";
+    assertEquals("sbx run --template=docker/sandbox:1 --name=demo --clone claude .", Sbx.startup(Sbx.defaults(), s, BASH));
+  }
+
+  @Test
+  void startupReplacesOrRemovesATemplateAlreadyInCreate() {
+    Sbx.Config cfg = Sbx.defaults();
+    cfg.cli.create = "sbx run --template=old --name={projet} claude .";
+    Store.Session s = session(false);
+    s.sbx.image = "new";
+    assertEquals("sbx run --template=new --name=demo claude .", Sbx.startup(cfg, s, BASH));
+    s.sbx.image = "";
+    assertEquals("sbx run --name=demo claude .", Sbx.startup(cfg, s, BASH));
+  }
+
+  @Test
+  void startupQuotesTheFolder() {
+    Sbx.Config cfg = Sbx.defaults();
+    cfg.cli.create = "sbx create {projet} {dossier}";
+    assertEquals("sbx create demo \"" + dir + "\"", Sbx.startup(cfg, session(false), BASH));
+  }
+
+  @Test
+  void startupResumesTheLastConversation() {
+    Store.Session s = session(true);
+    assertEquals("sbx run --name=demo -- --continue || sbx run --name=demo", Sbx.startup(Sbx.defaults(), s, BASH));
+    assertEquals("sbx run --name=demo -- --continue; if (-not $?) { sbx run --name=demo }", Sbx.startup(Sbx.defaults(), s, PWSH));
+  }
+
+  @Test
+  void startupDoesNotResumeWithoutAConversation() {
+    Store.Session s = session(true);
+    s.sbx.talked = false;
+    assertEquals("sbx run --name=demo", Sbx.startup(Sbx.defaults(), s, BASH));
+  }
+
+  @Test
+  void startupDoesNotResumeWhenOpenAlreadyPassesArguments() {
+    Sbx.Config cfg = Sbx.defaults();
+    cfg.cli.open = "sbx run --name={projet} -- --model x";
+    assertEquals("sbx run --name=demo -- --model x", Sbx.startup(cfg, session(true), BASH));
+    cfg = Sbx.defaults();
+    cfg.cli.create = "sbx run --name={projet} shell";
+    assertEquals("sbx run --name=demo", Sbx.startup(cfg, session(true), BASH));
+  }
+
+  @Test
+  void imageShowsTheRecordedOne() {
+    Store.Session s = session(true);
+    s.sbx.image = "";
+    assertEquals("par défaut", Sbx.image(s));
+    s.sbx.image = "docker/sandbox:1";
+    assertEquals("docker/sandbox:1", Sbx.image(s));
+    s.sbx = null;
+    assertNull(Sbx.image(s));
+  }
+}
