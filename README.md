@@ -13,7 +13,7 @@ Version Java de [Younesh](https://github.com/jonasmelheb/younesh), avec la même
 
 Vérifier la version de Java : `java -version` (17 ou plus).
 
-Si l'affichage d'un terminal est bizarre, lance Younesh avec la variable `YOUNESH_PTY_LOG=1` : ce que reçoit chaque terminal est copié dans `%APPDATA%\younesh-java\pty-<nom>.log`.
+Si l'affichage d'un terminal est bizarre, lance Younesh avec la variable `YOUNESH_PTY_LOG=1` : ce que reçoit chaque terminal est copié dans `%APPDATA%\younesh-java\pty-<nom>.log`. Les collages envoyés au programme sont notés dans `pty-<nom>.collages.log`, sans le texte collé : une ligne par envoi, par exemple `[début] 11 caractères [fin]`.
 
 Younesh se met ensuite à jour tout seul : il télécharge la nouvelle version et remplace son `.jar` à la fermeture (case à décocher dans les Réglages). S'il n'y arrive pas, il signale la nouvelle version.
 
