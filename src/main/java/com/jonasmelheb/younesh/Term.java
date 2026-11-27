@@ -264,9 +264,12 @@ final class Term {
 
   // Les liens OSC 8 (texte cliquable qui cache l'adresse) : JediTerm ne les souligne qu'au survol et garde leur
   // couleur après le lien. Ici, bleu souligné comme les autres liens, puis retour au style d'avant.
-  private static final class LinkTerminal extends JediTerminal {
+  // Le style d'avant n'est noté qu'en dehors d'un lien : la norme OSC 8 permet d'ouvrir un lien sans fermer le
+  // précédent, et noter alors le style du premier lien le laissait en place pour de bon (même ESC[0m garde le lien
+  // dans JediTerm), si bien que tout le texte restait souligné jusqu'au redémarrage.
+  static final class LinkTerminal extends JediTerminal {
     private final StyleState style;
-    private TextStyle beforeLink;
+    private TextStyle beforeLink;   // non nul tant qu'un lien est ouvert
 
     LinkTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
       super(display, buffer, style);
@@ -275,6 +278,11 @@ final class Term {
 
     @Override
     public void setLinkUriStarted(String uri) {
+      // Un nouveau lien ferme le précédent : on repart du style d'avant le premier.
+      if (beforeLink != null) {
+        if (style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+        beforeLink = null;
+      }
       TextStyle before = style.getCurrent();
       super.setLinkUriStarted(uri);
       if (style.getCurrent() instanceof HyperlinkStyle link) {
@@ -287,12 +295,9 @@ final class Term {
 
     @Override
     public void setLinkUriFinished() {
-      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) {
-        style.setCurrent(beforeLink);
-        beforeLink = null;
-      } else {
-        super.setLinkUriFinished();
-      }
+      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+      else super.setLinkUriFinished();
+      beforeLink = null;
     }
   }
 
