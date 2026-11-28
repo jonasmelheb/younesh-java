@@ -120,9 +120,12 @@ final class Reprise {
   // À chaque invite, zsh annonce son dossier (OSC 9;9) comme PowerShell : Younesh sait aussi que Claude ne tourne plus.
   static final String ZSH_PROMPT = "__younesh_prompt() { printf '\\e]9;9;%s\\e\\\\' \"$PWD\"; }; precmd_functions+=(__younesh_prompt)";
 
+  // Les fichiers du système (/etc/zshrc d'Apple) sont lus pendant que ZDOTDIR est celui de Younesh, et posent
+  // HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history : l'historique reprend sa place chez l'utilisateur.
   static String zshStage(String file, String after) {
     return "# Younesh : intégration de shell. Ce fichier est réécrit à chaque démarrage de Younesh.\n"
       + "ZDOTDIR=$__younesh_user\n"
+      + "[[ $HISTFILE == \"$YOUNESH_ZDOTDIR/.zsh_history\" ]] && HISTFILE=$ZDOTDIR/.zsh_history\n"
       + "[[ -f $ZDOTDIR/" + file + " ]] && . $ZDOTDIR/" + file + "\n"
       + "__younesh_user=$ZDOTDIR\n"
       + "ZDOTDIR=$YOUNESH_ZDOTDIR\n"

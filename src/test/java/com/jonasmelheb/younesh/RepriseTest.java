@@ -341,6 +341,19 @@ class RepriseTest {
     assertTrue(out.contains("fin-42 zdotdir=aucun"), out);
   }
 
+  // Comme le /etc/zshrc d'Apple, lu pendant que ZDOTDIR est celui de Younesh : HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history.
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void zshKeepsTheHistoryOfTheUser() throws Exception {
+    assumeTrue(Files.isExecutable(Path.of("/bin/zsh")), "pas de zsh");
+    Path data = data(), home = Files.createDirectories(dir.resolve("maison"));
+    Reprise.install(data);
+    Map<String, String> env = shellEnv(home, fakeClaude(), Reprise.env(data, session("shell"), ZSH, Map.of()));
+    env.put("HISTFILE", Reprise.zshDir(data).resolve(".zsh_history").toString());   // ce que pose le fichier du système
+    String out = inPty(Shells.line(ZSH, null, true, data), env, home, "echo \"hist=$HISTFILE\"; exit\n");
+    assertTrue(out.contains("\nhist=" + home.resolve(".zsh_history") + "\n"), out);
+  }
+
   @Test
   @DisabledOnOs(OS.WINDOWS)
   void zshKeepsAZdotdirChangedByTheUser() throws Exception {
