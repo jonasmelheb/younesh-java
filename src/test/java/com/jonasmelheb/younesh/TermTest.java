@@ -10,10 +10,8 @@ import com.jediterm.terminal.TextStyle;
 import com.jediterm.terminal.emulator.JediEmulator;
 import com.jediterm.terminal.emulator.mouse.MouseButtonCodes;
 import com.jediterm.terminal.emulator.mouse.MouseEventProcessingSettings;
-import com.jediterm.terminal.emulator.mouse.MouseMode;
 import com.jediterm.terminal.model.StyleState;
 import com.jediterm.terminal.model.TerminalTextBuffer;
-import com.jediterm.terminal.ui.settings.DefaultSettingsProvider;
 import org.junit.jupiter.api.Test;
 
 import java.awt.event.InputEvent;
@@ -36,7 +34,7 @@ class TermTest {
   private static TerminalTextBuffer play(String out) throws Exception {
     StyleState style = new StyleState();
     TerminalTextBuffer buffer = new TerminalTextBuffer(80, 5, style);
-    play(new Term.LinkTerminal(display(), buffer, style, () -> false), out);
+    play(new Term.LinkTerminal(display(), buffer, style), out);
     return buffer;
   }
 
@@ -96,13 +94,19 @@ class TermTest {
     assertFalse(b.getStyleAt(1, 0) instanceof HyperlinkStyle);
   }
 
-  // b-20261113-copie-ctrlz-java : Claude capture la souris (ESC[?1002h, format SGR) ; ce qui lui parvient.
-  private static String mouse(boolean claude, MouseEvent... events) throws Exception {
-    StyleState style = new StyleState();
-    TerminalTextBuffer buffer = new TerminalTextBuffer(80, 5, style);
-    Term.LinkTerminal terminal = new Term.LinkTerminal(display(), buffer, style, () -> claude);
+  // Une vraie discussion Claude Code, sans fenêtre : Claude capture la souris (ESC[?1002h, format SGR).
+  private static Term claude() throws Exception {
+    Store.Session session = new Store.Session();
+    session.kind = "claude";
+    Term t = new Term(session, () -> Theme.of("sombre"), Store.Settings::new);
+    play((Term.LinkTerminal) t.widget.getTerminal(), ESC + "[?1002h" + ESC + "[?1006h");
+    return t;
+  }
+
+  // Ce que le programme reçoit de ces gestes de souris.
+  private static String sent(Term t, MouseEvent... events) {
     StringBuilder sent = new StringBuilder();
-    terminal.setTerminalOutput(new TerminalOutputStream() {
+    t.widget.getTerminal().setTerminalOutput(new TerminalOutputStream() {
       @Override
       public void sendBytes(byte[] bytes, boolean userInput) {
         sent.append(new String(bytes, StandardCharsets.UTF_8));
@@ -113,9 +117,8 @@ class TermTest {
         sent.append(s);
       }
     });
-    play(terminal, ESC + "[?1002h" + ESC + "[?1006h");
     MouseEventProcessingSettings settings = new MouseEventProcessingSettings(true, true, false);
-    for (MouseEvent e : events) terminal.onMouseEvent(3, 1, e, settings);
+    for (MouseEvent e : events) ((Term.LinkTerminal) t.widget.getTerminal()).onMouseEvent(3, 1, e, settings);
     return sent.toString();
   }
 
@@ -124,35 +127,19 @@ class TermTest {
   private static final MouseEvent RELEASE = new MouseEvent(MouseEvent.Type.RELEASED, MouseButtonCodes.LEFT, 0);
   private static final MouseEvent WHEEL = new MouseWheelEvent(MouseButtonCodes.SCROLLUP, 0, -1);
 
+  // Recette Windows : dans Claude, un clic, un glisser et un relâcher doivent arriver à Claude Code, sinon sa sélection,
+  // son copy on select et l'effacement du texte sélectionné dans la saisie ne marchent plus.
   @Test
-  void inClaudeClicksAndDragsStayInYounesh() throws Exception {
-    assertEquals("", mouse(true, PRESS, DRAG, RELEASE));
+  void inClaudeWithMouseTrackingClicksAndDragsGoToClaude() throws Exception {
+    Term t = claude();
+    assertEquals(ESC + "[<0;4;2M", sent(t, PRESS));
+    assertEquals(ESC + "[<32;4;2M" + ESC + "[<0;4;2m", sent(t, DRAG, RELEASE));
+    assertFalse(sent(t, WHEEL).isEmpty());
   }
 
-  @Test
-  void inClaudeTheWheelStillScrollsClaude() throws Exception {
-    assertFalse(mouse(true, WHEEL).isEmpty());
-  }
-
-  @Test
-  void outsideClaudeClicksStillGoToTheProgram() throws Exception {
-    assertFalse(mouse(false, PRESS).isEmpty());
-  }
-
-  @Test
-  void onlyWheelAndHoverAreForTheProgram() {
-    assertTrue(Term.LinkTerminal.toProgram(WHEEL));
-    assertTrue(Term.LinkTerminal.toProgram(new MouseEvent(MouseEvent.Type.MOVED, MouseButtonCodes.NONE, 0)));
-    assertFalse(Term.LinkTerminal.toProgram(PRESS));
-    assertFalse(Term.LinkTerminal.toProgram(DRAG));
-    assertFalse(Term.LinkTerminal.toProgram(RELEASE));
-  }
-
-  // Le glisser sélectionne sans Maj dans Claude, même souris capturée ; la molette reste au programme.
-  private static boolean local(boolean claude, MouseMode mode, int id, int modifiers) {
-    StyleState style = new StyleState();
-    Term.Panel panel = new Term.Panel(new DefaultSettingsProvider(), new TerminalTextBuffer(80, 5, style), style, () -> claude);
-    panel.terminalMouseModeSet(mode);
+  // Le panneau ne garde un geste pour sa propre sélection qu'avec Maj, quand Claude capture la souris (JediTerm, xterm.js).
+  private static boolean local(Term t, int id, int modifiers) {
+    Term.Panel panel = (Term.Panel) t.widget.getTerminalPanel();
     java.awt.event.MouseEvent e = id == java.awt.event.MouseEvent.MOUSE_WHEEL
       ? new java.awt.event.MouseWheelEvent(panel, id, 0, modifiers, 5, 5, 0, false, java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, -1)
       : new java.awt.event.MouseEvent(panel, id, 0, modifiers, 5, 5, 1, false, java.awt.event.MouseEvent.BUTTON1);
@@ -160,19 +147,12 @@ class TermTest {
   }
 
   @Test
-  void inClaudeDragSelectsWithoutShift() {
-    int drag = java.awt.event.MouseEvent.MOUSE_DRAGGED, shift = InputEvent.SHIFT_DOWN_MASK;
-    assertTrue(local(true, MouseMode.MOUSE_REPORTING_BUTTON_MOTION, drag, 0));
-    assertTrue(local(true, MouseMode.MOUSE_REPORTING_BUTTON_MOTION, drag, shift));
-    assertTrue(local(true, MouseMode.MOUSE_REPORTING_NONE, drag, 0));
-    // Ailleurs, la règle de JediTerm et de xterm.js : Maj quand le programme capture la souris.
-    assertFalse(local(false, MouseMode.MOUSE_REPORTING_BUTTON_MOTION, drag, 0));
-    assertTrue(local(false, MouseMode.MOUSE_REPORTING_BUTTON_MOTION, drag, shift));
-  }
-
-  @Test
-  void inClaudeTheWheelIsNotTakenOverWhenTheMouseIsCaptured() {
-    assertFalse(local(true, MouseMode.MOUSE_REPORTING_BUTTON_MOTION, java.awt.event.MouseEvent.MOUSE_WHEEL, 0));
-    assertTrue(local(true, MouseMode.MOUSE_REPORTING_NONE, java.awt.event.MouseEvent.MOUSE_WHEEL, 0));
+  void inClaudeShiftDragSelectsInTheTerminalPlainDragDoesNot() throws Exception {
+    Term t = claude();
+    int drag = java.awt.event.MouseEvent.MOUSE_DRAGGED, press = java.awt.event.MouseEvent.MOUSE_PRESSED;
+    assertFalse(local(t, press, 0));
+    assertFalse(local(t, drag, 0));
+    assertTrue(local(t, drag, InputEvent.SHIFT_DOWN_MASK));
+    assertFalse(local(t, java.awt.event.MouseEvent.MOUSE_WHEEL, 0));
   }
 }
