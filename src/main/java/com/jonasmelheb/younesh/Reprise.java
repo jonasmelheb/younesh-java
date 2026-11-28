@@ -94,6 +94,16 @@ final class Reprise {
     }
   }
 
+  // Les fichiers écrits par install sont bien là : sinon (dossier en lecture seule, disque plein…), un ZDOTDIR ou un
+  // --rcfile qui n'existe pas ferait perdre à zsh ou à bash le profil de l'utilisateur. Le shell reste alors comme avant.
+  static boolean zshReady(Path data) {
+    return Stream.of(".zshenv", ".zprofile", ".zshrc", ".zlogin").allMatch(f -> Files.isRegularFile(zshDir(data).resolve(f)));
+  }
+
+  static boolean bashReady(Path data, boolean login) {
+    return Files.isRegularFile(bashrc(data, login));
+  }
+
   private static void write(Path file, String text) throws IOException {
     Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
     Files.writeString(tmp, text, StandardCharsets.UTF_8);
@@ -190,7 +200,7 @@ final class Reprise {
     Map<String, String> env = new HashMap<>();
     env.put(ID_FILE, idFile(data, s.id).toString());
     env.put(SETTINGS, hook(data).toString());
-    if (Shells.isZsh(shell)) {
+    if (Shells.isZsh(shell) && zshReady(data)) {
       String zsh = zshDir(data).toString(), user = Pty.get(parent, "ZDOTDIR");
       env.put("ZDOTDIR", zsh);
       env.put(ZDOTDIR, zsh);

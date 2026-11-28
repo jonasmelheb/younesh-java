@@ -184,6 +184,7 @@ class ShellsTest {
 
   @Test
   void zshKeepsItsArgumentsAndRelaunchesWithYouneshZdotdir(@TempDir Path data) {
+    Reprise.install(data);
     assertEquals(List.of("/bin/zsh", "-l"), Shells.line(ZSH, null, true, data));
     String zdot = Shells.posixQuote(Reprise.zshDir(data).toString());
     assertEquals(List.of("/bin/zsh", "-l", "-i", "-c", "claude; export ZDOTDIR=" + zdot + "; exec '/bin/zsh' -l"), Shells.line(ZSH, "claude", false, data));
@@ -191,6 +192,7 @@ class ShellsTest {
 
   @Test
   void bashReadsYouneshRcfileInsteadOfLogin(@TempDir Path data) {
+    Reprise.install(data);
     String rc = Reprise.bashrc(data, true).toString();
     assertEquals(List.of("/bin/bash", "--rcfile", rc, "-i"), Shells.line(BASH, null, true, data));
     assertEquals(List.of("/bin/bash", "--rcfile", rc, "-i", "-i", "-c", "claude; exec '/bin/bash' --rcfile " + Shells.posixQuote(rc) + " -i"),
@@ -200,14 +202,26 @@ class ShellsTest {
   }
 
   @Test
-  void gitBashGetsAMsysPathForTheRcfile() {
-    Path data = Path.of("données d'essai");
+  void gitBashGetsAMsysPathForTheRcfile(@TempDir Path base) {
+    Path data = base.resolve("données d'essai");
+    Reprise.install(data);
     String rc = Reprise.bashrc(data, true).toString().replace('\\', '/');
     assertEquals(List.of("C:\\Git\\bin\\bash.exe", "--rcfile", "\"" + rc + "\"", "-i"), Shells.line(GITBASH, null, true, data));
     // Gardé tel quel par pty4j, entre " : MSYS ne prend pas l'apostrophe pour un guillemet.
     String joined = com.pty4j.windows.winpty.WinPtyProcess.joinCmdArgs(Shells.line(GITBASH, null, true, data).toArray(String[]::new));
     assertEquals("C:\\Git\\bin\\bash.exe --rcfile \"" + rc + "\" -i", joined);
-    assertTrue(Shells.line(GITBASH, "claude", false, data).get(6).endsWith("exec 'C:\\Git\\bin\\bash.exe' --rcfile 'données d'\\''essai/shell/bash-login' -i"));
+    String relaunch = Shells.line(GITBASH, "claude", false, data).get(6);
+    assertTrue(relaunch.endsWith("exec 'C:\\Git\\bin\\bash.exe' --rcfile " + Shells.posixQuote(rc) + " -i"), relaunch);
+    assertTrue(relaunch.contains("/données d'\\''essai/shell/bash-login' -i"), relaunch);
+  }
+
+  // Fichiers de Younesh absents (pas écrits) : zsh et bash gardent leur démarrage habituel, profil compris.
+  @Test
+  void withoutTheGeneratedFilesZshAndBashStayAsBefore(@TempDir Path data) {
+    assertEquals(Shells.commandLine(BASH, null), Shells.line(BASH, null, true, data));
+    assertEquals(Shells.commandLine(BASH, "claude"), Shells.line(BASH, "claude", false, data));
+    assertEquals(Shells.commandLine(GITBASH, "claude"), Shells.line(GITBASH, "claude", false, data));
+    assertEquals(Shells.commandLine(ZSH, "claude"), Shells.line(ZSH, "claude", false, data));
   }
 
   @Test

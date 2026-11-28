@@ -212,6 +212,10 @@ class RepriseTest {
   @Test
   void envOfZshPointsZdotdirToYouneshAndKeepsTheUserOne() throws IOException {
     Path data = data();
+    assertEquals(Set.of("YOUNESH_ID_FILE", "YOUNESH_CLAUDE_SETTINGS"), Reprise.env(data, session("shell"), ZSH, Map.of()).keySet());   // pas encore écrits
+    Reprise.install(data);
+    assertTrue(Reprise.zshReady(data));
+    assertTrue(Reprise.bashReady(data, true) && Reprise.bashReady(data, false));
     String zsh = data.resolve("shell").resolve("zsh").toString();
     Map<String, String> env = Reprise.env(data, session("shell"), ZSH, Map.of("ZDOTDIR", "/home/moi/.config/zsh"));
     assertEquals(zsh, env.get("ZDOTDIR"));

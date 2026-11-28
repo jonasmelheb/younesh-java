@@ -165,8 +165,8 @@ public final class Shells {
       // bash ne lit --rcfile qu'en shell non-login : le fichier généré lit lui-même /etc/profile et
       // ~/.bash_profile quand le shell devait être de login (-l, --login).
       List<String> args = shell.args(), argv = args;
-      if (hooked && isBash(shell)) {
-        boolean login = args.contains("-l") || args.contains("--login");
+      boolean login = args.contains("-l") || args.contains("--login");
+      if (hooked && isBash(shell) && Reprise.bashReady(data, login)) {
         String rc = Reprise.bashrc(data, login).toString();
         boolean gitBash = shell.path().contains("\\");
         if (gitBash) rc = rc.replace('\\', '/');   // chemin à la façon de MSYS
@@ -179,7 +179,7 @@ public final class Shells {
       if (cmd != null) {
         // Le shell relancé par exec n'hérite pas de la fonction : il relit le même --rcfile, ou le ZDOTDIR de Younesh.
         StringBuilder relaunch = new StringBuilder();
-        if (hooked && isZsh(shell)) relaunch.append("export ZDOTDIR=").append(posixQuote(Reprise.zshDir(data).toString())).append("; ");
+        if (hooked && isZsh(shell) && Reprise.zshReady(data)) relaunch.append("export ZDOTDIR=").append(posixQuote(Reprise.zshDir(data).toString())).append("; ");
         relaunch.append("exec '").append(shell.path()).append("'");
         for (String a : args) relaunch.append(' ').append(a.startsWith("-") ? a : posixQuote(a));
         line.addAll(List.of("-i", "-c", cmd + "; " + relaunch));
