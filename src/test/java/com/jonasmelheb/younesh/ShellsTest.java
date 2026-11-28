@@ -203,7 +203,10 @@ class ShellsTest {
   void gitBashGetsAMsysPathForTheRcfile() {
     Path data = Path.of("données d'essai");
     String rc = Reprise.bashrc(data, true).toString().replace('\\', '/');
-    assertEquals(List.of("C:\\Git\\bin\\bash.exe", "--rcfile", rc, "-i"), Shells.line(GITBASH, null, true, data));
+    assertEquals(List.of("C:\\Git\\bin\\bash.exe", "--rcfile", "\"" + rc + "\"", "-i"), Shells.line(GITBASH, null, true, data));
+    // Gardé tel quel par pty4j, entre " : MSYS ne prend pas l'apostrophe pour un guillemet.
+    String joined = com.pty4j.windows.winpty.WinPtyProcess.joinCmdArgs(Shells.line(GITBASH, null, true, data).toArray(String[]::new));
+    assertEquals("C:\\Git\\bin\\bash.exe --rcfile \"" + rc + "\" -i", joined);
     assertTrue(Shells.line(GITBASH, "claude", false, data).get(6).endsWith("exec 'C:\\Git\\bin\\bash.exe' --rcfile 'données d'\\''essai/shell/bash-login' -i"));
   }
 

@@ -164,14 +164,18 @@ public final class Shells {
     } else {
       // bash ne lit --rcfile qu'en shell non-login : le fichier généré lit lui-même /etc/profile et
       // ~/.bash_profile quand le shell devait être de login (-l, --login).
-      List<String> args = shell.args();
+      List<String> args = shell.args(), argv = args;
       if (hooked && isBash(shell)) {
         boolean login = args.contains("-l") || args.contains("--login");
         String rc = Reprise.bashrc(data, login).toString();
-        if (shell.path().contains("\\")) rc = rc.replace('\\', '/');   // Git Bash : chemin à la façon de MSYS
+        boolean gitBash = shell.path().contains("\\");
+        if (gitBash) rc = rc.replace('\\', '/');   // chemin à la façon de MSYS
         args = List.of("--rcfile", rc, "-i");
+        // Git Bash lancé par un programme Windows prend une apostrophe nue pour un guillemet, et pty4j ne met
+        // entre " que les arguments avec espace : le chemin y est toujours mis (pty4j garde un argument qui commence par ").
+        argv = gitBash ? List.of("--rcfile", "\"" + rc + "\"", "-i") : args;
       }
-      line.addAll(args);
+      line.addAll(argv);
       if (cmd != null) {
         // Le shell relancé par exec n'hérite pas de la fonction : il relit le même --rcfile, ou le ZDOTDIR de Younesh.
         StringBuilder relaunch = new StringBuilder();
