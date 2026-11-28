@@ -24,6 +24,7 @@ public final class Store {
     public String kind = "shell";   // shell, claude, sandbox ou ssh
     public String claudeId;          // conversation Claude reprise au redémarrage
     public boolean claudeStarted;
+    public boolean claudeLive;       // terminal : Claude y tournait (titre « ✳ »), figé à la fermeture de Younesh
     public String titleSeen;         // dernier nom lu dans le titre posé par Claude
     public SbxRef sbx;               // sandbox sbx ouverte par cette discussion
     public String helper;            // discussion d'appoint sbx (préparation, installation), réutilisée par son nom
