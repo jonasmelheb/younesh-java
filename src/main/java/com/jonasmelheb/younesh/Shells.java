@@ -116,10 +116,14 @@ public final class Shells {
 
   // Intégration de shell, comme VS Code : après le profil de l'utilisateur, une fonction claude ajoute --settings
   // (le hook qui note l'id de la conversation), sauf si la commande en a déjà un.
-  // Get-Command trouve claude.exe (installation native) comme claude.cmd ou claude.ps1 (npm).
+  // Get-Command trouve claude.exe (installation native) comme claude.cmd ou claude.ps1 (npm). Une entrée pipée
+  // (Get-Content f | claude -p …) est transmise ; sans elle, jamais de $input : claude interactif perdrait son terminal.
   static final String PS_CLAUDE = "function global:claude { $c = Get-Command claude -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1; "
     + "if (-not $c) { Write-Error 'claude introuvable'; return }; "
-    + "if ($args -contains '--settings' -or -not $env:YOUNESH_CLAUDE_SETTINGS) { & $c.Source @args } else { & $c.Source --settings $env:YOUNESH_CLAUDE_SETTINGS @args } }";
+    + "if ($args -contains '--settings' -or -not $env:YOUNESH_CLAUDE_SETTINGS) { "
+    + "if ($MyInvocation.ExpectingInput) { $input | & $c.Source @args } else { & $c.Source @args } } "
+    + "else { if ($MyInvocation.ExpectingInput) { $input | & $c.Source --settings $env:YOUNESH_CLAUDE_SETTINGS @args } "
+    + "else { & $c.Source --settings $env:YOUNESH_CLAUDE_SETTINGS @args } } }";
   // Une macro doskey ne vaut que pour ce qui est tapé en début de ligne, et ne se rappelle pas elle-même.
   // Pas de .cmd relais : Ctrl+C y ferait demander « Terminer le programme de commandes (O/N) ? ».
   static final String CMD_CLAUDE = "doskey claude=claude --settings \"%YOUNESH_CLAUDE_SETTINGS%\" $*";

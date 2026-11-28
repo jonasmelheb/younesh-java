@@ -163,6 +163,19 @@ class ShellsTest {
     assertTrue(line.get(4).endsWith("; claude --resume x"));
   }
 
+  // Une entrée pipée passe à claude ; sans entrée pipée, $input n'est jamais utilisé (claude garde son terminal).
+  @Test
+  void powershellFunctionForwardsPipedInputOnlyWhenThereIsSome() {
+    String f = Shells.PS_CLAUDE;
+    assertEquals(2, f.split("if \\(\\$MyInvocation\\.ExpectingInput\\)", -1).length - 1);
+    assertEquals(2, f.split("\\$input", -1).length - 1);   // les deux seulement dans la branche pipée
+    assertTrue(f.contains("{ $input | & $c.Source @args } else { & $c.Source @args }"));
+    assertTrue(f.contains("{ $input | & $c.Source --settings $env:YOUNESH_CLAUDE_SETTINGS @args } else { & $c.Source --settings $env:YOUNESH_CLAUDE_SETTINGS @args }"));
+    assertFalse(f.contains("\""));
+    // Accolades équilibrées : la définition reste une seule commande dans -Command.
+    assertEquals(f.chars().filter(ch -> ch == '{').count(), f.chars().filter(ch -> ch == '}').count());
+  }
+
   // pty4j entoure de " un argument qui contient un espace, sans échapper ceux qu'il contient : -Command n'en a aucun.
   @Test
   void powershellCommandSurvivesTheWindowsCommandLine() {
