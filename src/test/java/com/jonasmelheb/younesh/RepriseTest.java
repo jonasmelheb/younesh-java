@@ -78,7 +78,7 @@ class RepriseTest {
     assertEquals(List.of("-NoProfile", "-NonInteractive", "-Command", Reprise.PS_HOOK), args(hook));
     // Pas de " : Claude Code (libuv) les échapperait, mais un seul argument sans eux ne peut pas se couper.
     assertFalse(Reprise.PS_HOOK.contains("\""));
-    assertTrue(Reprise.PS_HOOK.startsWith("try {") && Reprise.PS_HOOK.endsWith("exit 0"));
+    assertTrue(Reprise.PS_HOOK.startsWith("$ProgressPreference = 'SilentlyContinue'; try {") && Reprise.PS_HOOK.endsWith("exit 0"));
   }
 
   @Test

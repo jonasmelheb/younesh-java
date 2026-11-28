@@ -33,7 +33,8 @@ final class Reprise {
   static final String SH_HOOK = "exec >/dev/null 2>&1; in=$(cat); "
     + "id=$(printf '%s' \"$in\" | sed -n 's/.*\"session_id\" *: *\"\\([0-9a-fA-F-]*\\)\".*/\\1/p' | head -1); "
     + "[ ${#id} -eq 36 ] && [ -n \"$YOUNESH_ID_FILE\" ] && printf '%s' \"$id\" > \"$YOUNESH_ID_FILE\"; exit 0";
-  static final String PS_HOOK = "try { $j = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+  // $ProgressPreference : sinon le premier chargement d'un module peut écrire « #< CLIXML » sur stderr.
+  static final String PS_HOOK = "$ProgressPreference = 'SilentlyContinue'; try { $j = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
     + "if ($env:YOUNESH_ID_FILE -and $j.session_id -match '^[0-9a-fA-F-]{36}$') { [IO.File]::WriteAllText($env:YOUNESH_ID_FILE, $j.session_id) } } catch { }; exit 0";
 
   static boolean isUuid(String s) {
