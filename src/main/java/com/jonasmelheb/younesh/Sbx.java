@@ -382,7 +382,32 @@ final class Sbx {
   // Discussion d'appoint (préparation du poste, installation…) : réutilisée si elle existe déjà.
   // La commande est tapée sans Entrée quand il faut attendre que la sandbox soit prête.
   static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter) {
+    return helper(app, name, cwd, folderId, text, enter, Map.of());
+  }
+
+  // secrets : { NOM: valeur } des {secret:NOM} de text. Le shell est (re)lancé avec ces variables, et la commande
+  // tapée ne contient que leur nom : la valeur n'est jamais affichée, ni gardée dans l'historique du shell.
+  static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter, Map<String, String> secrets) {
     Store.Session h = app.store.sessions.stream().filter(x -> name.equals(x.helper)).findFirst().orElse(null);
+    if (!secrets.isEmpty()) {
+      boolean isNew = h == null;
+      if (isNew) {
+        h = new Store.Session();
+        h.name = name;
+        h.cwd = cwd;
+        h.folderId = folderId;
+        h.helper = name;
+      }
+      Shells.Shell shell = Shells.find(h.shell != null ? h.shell : app.store.settings.defaultShell);
+      Map<String, String> env = new LinkedHashMap<>(secrets);
+      if (shell != null && "wsl".equals(shell.id())) env.put("WSLENV", String.join(":", secrets.keySet().stream().map(n -> n + "/u").toList()));
+      h.prefill = new Store.Prefill(secretCommand(text, shell), enter);
+      app.secretEnvs.put(h.id, env);
+      if (isNew) app.createSession(h);
+      else app.restart(h);
+      app.save();
+      return h;
+    }
     if (h != null && app.running(h)) {
       app.activate(h);
       app.type(h, text + (enter ? "\r" : ""));
@@ -761,11 +786,11 @@ final class Sbx {
     info.add(code);
     Ui.Btn run = new Ui.Btn("Lancer", Ui.Kind.NORMAL);
     run.addActionListener(e -> {
-      String cmd = askSecrets(app, step.cmd);
-      if (cmd == null) return;
+      Map<String, String> secrets = askSecrets(app, step.cmd);
+      if (secrets == null) return;
       done.setSelected(true);
       st.sbxDone.put(step.id, true);
-      helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, cmd, true);
+      helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, step.cmd, true, secrets);
       run.setText("Relancer");
     });
     JPanel side = new JPanel(new BorderLayout());
@@ -778,12 +803,38 @@ final class Sbx {
     return r;
   }
 
-  // Demande chaque {secret:NOM}, sans rien enregistrer. Null si on annule.
-  static String askSecrets(Younesh app, String cmd) {
+  static Set<String> secretNames(String cmd) {
     Set<String> names = new LinkedHashSet<>();
     Matcher mm = SECRET.matcher(cmd);
     while (mm.find()) names.add(mm.group(1));
+    return names;
+  }
+
+  private static final Pattern SECRET_QUOTED = Pattern.compile("(['\"]?)\\{secret:(\\w+)\\}\\1");
+
+  // La commande tapée dans le shell : chaque {secret:NOM} (guillemets autour compris) devient la variable NOM
+  // du shell, effacée juste après la commande.
+  static String secretCommand(String cmd, Shells.Shell shell) {
+    Set<String> names = secretNames(cmd);
     if (names.isEmpty()) return cmd;
+    String family = shell == null ? "posix" : shell.family();
+    Matcher m = SECRET_QUOTED.matcher(cmd);
+    StringBuilder body = new StringBuilder();
+    while (m.find()) {
+      String n = m.group(2);
+      String ref = "powershell".equals(family) ? "$env:" + n : "cmd".equals(family) ? "%" + n + "%" : "\"$" + n + "\"";
+      m.appendReplacement(body, Matcher.quoteReplacement(ref));
+    }
+    m.appendTail(body);
+    if ("powershell".equals(family)) return body + "; " + String.join("; ", names.stream().map(n -> "Remove-Item Env:" + n).toList());
+    if ("cmd".equals(family)) return body + " & " + String.join(" & ", names.stream().map(n -> "set \"" + n + "=\"").toList());
+    return body + "; unset " + String.join(" ", names);
+  }
+
+  // Demande chaque {secret:NOM}, sans rien enregistrer. Rend { NOM: valeur } (vide sans secret), ou null si on annule.
+  static Map<String, String> askSecrets(Younesh app, String cmd) {
+    Set<String> names = secretNames(cmd);
+    if (names.isEmpty()) return Map.of();
     Ui.Modal m = new Ui.Modal(app, "Secret requis", "Lancer");
     m.width = 420;
     Map<String, JPasswordField> fields = new LinkedHashMap<>();
@@ -796,11 +847,9 @@ final class Sbx {
     m.field(null, Ui.label("Utilisé pour cette commande uniquement, jamais enregistré par Younesh.", 11, null));
     m.validate = () -> fields.values().stream().allMatch(f -> f.getPassword().length > 0);
     if (!m.open(app)) return null;
-    Matcher r = SECRET.matcher(cmd);
-    StringBuilder out = new StringBuilder();
-    while (r.find()) r.appendReplacement(out, Matcher.quoteReplacement(new String(fields.get(r.group(1)).getPassword())));
-    r.appendTail(out);
-    return out.toString();
+    Map<String, String> values = new LinkedHashMap<>();
+    fields.forEach((n, f) -> values.put(n, new String(f.getPassword())));
+    return values;
   }
 
   // ---------- Configuration ----------
