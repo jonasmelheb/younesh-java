@@ -265,4 +265,22 @@ class SbxTest {
     assertEquals("login --user=\"$U\"; unset U", Sbx.secretCommand("login --user={secret:U}", BASH));
     assertEquals("sbx login", Sbx.secretCommand("sbx login", PWSH));
   }
+
+  @Test
+  void adminCommandOpensAnAdminPowerShellWithTheCommandEncodedIntact() {
+    String ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    String cmd = "Install-Module -Name Microsoft.WinGet.Client -Force; Write-Output \"fini $env:USERNAME\"";
+    List<String> line = Sbx.adminCommand(ps, cmd);
+    assertEquals(List.of(ps, "-NoProfile", "-NonInteractive", "-Command"), line.subList(0, 4));
+    Matcher m = Pattern.compile("^Start-Process -FilePath '\\Q" + ps + "\\E' -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-EncodedCommand','([A-Za-z0-9+/=]+)'$").matcher(line.get(4));
+    assertTrue(m.matches(), line.get(4));
+    assertEquals(cmd, new String(Base64.getDecoder().decode(m.group(1)), StandardCharsets.UTF_16LE));
+  }
+
+  @Test
+  void prereqsAreHypervisorThenWingetThenSbx() {
+    assertEquals(List.of("windows-hyperv", "windows-winget", "windows-sbx"), Sbx.PREREQS.stream().map(s -> s.id).toList());
+    assertTrue(Sbx.PREREQS.get(0).cmd.contains("Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All"));
+    assertEquals("winget install -h Docker.sbx", Sbx.PREREQS.get(2).cmd);
+  }
 }

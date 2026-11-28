@@ -234,7 +234,7 @@ final class Sbx {
     try {
       p = pb.start();
     } catch (IOException e) {
-      throw new IOException("sbx est introuvable sur ce PC.");
+      throw new IOException("sbx est introuvable sur ce PC : installe-le avec « Préparer le poste ».");
     }
     CompletableFuture<String> out = CompletableFuture.supplyAsync(() -> read(p.getInputStream()));
     CompletableFuture<String> err = CompletableFuture.supplyAsync(() -> read(p.getErrorStream()));
@@ -382,14 +382,15 @@ final class Sbx {
   // Discussion d'appoint (préparation du poste, installation…) : réutilisée si elle existe déjà.
   // La commande est tapée sans Entrée quand il faut attendre que la sandbox soit prête.
   static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter) {
-    return helper(app, name, cwd, folderId, text, enter, Map.of());
+    return helper(app, name, cwd, folderId, text, enter, Map.of(), false);
   }
 
   // secrets : { NOM: valeur } des {secret:NOM} de text. Le shell est (re)lancé avec ces variables, et la commande
   // tapée ne contient que leur nom : la valeur n'est jamais affichée, ni gardée dans l'historique du shell.
-  static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter, Map<String, String> secrets) {
+  // fresh : relance aussi le shell sans secret, pour qu'il relise le Path (un programme vient d'être installé).
+  static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter, Map<String, String> secrets, boolean fresh) {
     Store.Session h = app.store.sessions.stream().filter(x -> name.equals(x.helper)).findFirst().orElse(null);
-    if (!secrets.isEmpty()) {
+    if (!secrets.isEmpty() || fresh) {
       boolean isNew = h == null;
       if (isNew) {
         h = new Store.Session();
@@ -400,9 +401,9 @@ final class Sbx {
       }
       Shells.Shell shell = Shells.find(h.shell != null ? h.shell : app.store.settings.defaultShell);
       Map<String, String> env = new LinkedHashMap<>(secrets);
-      if (shell != null && "wsl".equals(shell.id())) env.put("WSLENV", String.join(":", secrets.keySet().stream().map(n -> n + "/u").toList()));
+      if (!secrets.isEmpty() && shell != null && "wsl".equals(shell.id())) env.put("WSLENV", String.join(":", secrets.keySet().stream().map(n -> n + "/u").toList()));
       h.prefill = new Store.Prefill(secretCommand(text, shell), enter);
-      app.secretEnvs.put(h.id, env);
+      if (!secrets.isEmpty()) app.secretEnvs.put(h.id, env);
       if (isNew) app.createSession(h);
       else app.restart(h);
       app.save();
@@ -744,7 +745,22 @@ final class Sbx {
     if (cfg.setup.isEmpty()) list.add(Ui.label("Aucune étape configurée.", 12, null));
     for (Step step : cfg.setup) {
       if (list.getComponentCount() > 0) list.add(Box.createVerticalStrut(6));
-      list.add(setupRow(app, step));
+      list.add(setupRow(app, step, false));
+    }
+    // Sous Windows : ce qu'il faut avant sbx (hyperviseur, winget, sbx), lancé en administrateur.
+    if (Shells.WIN) {
+      JPanel before = new JPanel();
+      before.setLayout(new BoxLayout(before, BoxLayout.Y_AXIS));
+      before.setOpaque(false);
+      for (Step step : PREREQS) {
+        if (before.getComponentCount() > 0) before.add(Box.createVerticalStrut(6));
+        before.add(setupRow(app, step, true));
+      }
+      m.field(null, setupTitle("D'abord : sbx sur ce PC"));
+      m.field(null, Ui.label("<html><div style='width:450px'>Sans ces trois étapes, sbx ne peut pas marcher. Chacune s'ouvre dans un PowerShell administrateur, "
+        + "après la confirmation de Windows. Redémarre le PC après la première.</div></html>", 12, null));
+      m.field(null, before);
+      m.field(null, setupTitle("Ensuite"));
     }
     m.field(null, list);
     Ui.Btn config = new Ui.Btn("Configurer sbx", Ui.Kind.NORMAL);
@@ -753,7 +769,61 @@ final class Sbx {
     m.open(app);
   }
 
-  private static JComponent setupRow(Younesh app, Step step) {
+  // Ce qu'il faut sur un PC Windows avant sbx, d'après la doc de Docker. Chaque étape demande les droits
+  // d'administrateur : elle s'ouvre dans un PowerShell à part, après la confirmation de Windows (UAC).
+  static final List<Step> PREREQS = List.of(
+    step("windows-hyperv", "Activer la plateforme d'hyperviseur Windows, puis redémarrer le PC", "Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All"),
+    step("windows-winget", "Installer winget (inutile si « winget --version » répond déjà)",
+      "Install-PackageProvider -Name NuGet -Force; Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery; Repair-WinGetPackageManager -AllUsers"),
+    step("windows-sbx", "Installer sbx", "winget install -h Docker.sbx"));
+
+  // Une étape admin a pu installer un programme : la discussion d'aide repart d'un shell qui relit le Path.
+  private static boolean pathChanged;
+
+  private static Step step(String id, String label, String cmd) {
+    Step s = new Step();
+    s.id = id;
+    s.label = label;
+    s.cmd = cmd;
+    return s;
+  }
+
+  private static JLabel setupTitle(String text) {
+    JLabel l = Ui.label(text, 13, null);
+    l.setFont(Ui.font(13, true));
+    return l;
+  }
+
+  // Le PowerShell caché qui ouvre l'autre, administrateur, laissé ouvert pour qu'on lise le résultat.
+  // La commande passe encodée (-EncodedCommand) : ni guillemets ni « $ » à échapper.
+  static List<String> adminCommand(String ps, String cmd) {
+    String encoded = Base64.getEncoder().encodeToString(cmd.getBytes(StandardCharsets.UTF_16LE));
+    return List.of(ps, "-NoProfile", "-NonInteractive", "-Command",
+      "Start-Process -FilePath '" + ps + "' -Verb RunAs -ArgumentList '-NoExit','-NoProfile','-EncodedCommand','" + encoded + "'");
+  }
+
+  // Null quand la fenêtre administrateur s'est ouverte, sinon pourquoi pas. Attend la confirmation de Windows : hors EDT.
+  private static String runAdmin(Step step) {
+    String ps = Path.of(System.getenv().getOrDefault("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString();
+    try {
+      Process p = new ProcessBuilder(adminCommand(ps, step.cmd)).redirectErrorStream(true).start();
+      CompletableFuture<String> out = CompletableFuture.supplyAsync(() -> read(p.getInputStream()));
+      if (!p.waitFor(120, TimeUnit.SECONDS)) {
+        p.destroyForcibly();
+        return "PowerShell n'a pas répondu.";
+      }
+      if (p.exitValue() == 0) return null;
+      String why = out.join().trim();
+      return why.toLowerCase(Locale.ROOT).matches("(?s).*(annul|cancel).*") ? "Annulé : Windows n'a pas donné les droits d'administrateur." : why;
+    } catch (IOException e) {
+      return e.getMessage();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return "Interrompu.";
+    }
+  }
+
+  private static JComponent setupRow(Younesh app, Step step, boolean admin) {
     Store.Settings st = app.store.settings;
     JPanel r = new JPanel(new BorderLayout(10, 0)) {
       @Override
@@ -785,13 +855,35 @@ final class Sbx {
     code.setFont(Ui.mono(11));
     info.add(code);
     Ui.Btn run = new Ui.Btn("Lancer", Ui.Kind.NORMAL);
-    run.addActionListener(e -> {
-      Map<String, String> secrets = askSecrets(app, step.cmd);
-      if (secrets == null) return;
+    Runnable markDone = () -> {
       done.setSelected(true);
       st.sbxDone.put(step.id, true);
-      helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, step.cmd, true, secrets);
+      app.save();
       run.setText("Relancer");
+    };
+    run.addActionListener(e -> {
+      if (admin) {
+        run.setEnabled(false);
+        CompletableFuture.supplyAsync(() -> runAdmin(step)).thenAccept(error -> SwingUtilities.invokeLater(() -> {
+          run.setEnabled(true);
+          if (error != null) {
+            app.toast(error);
+            return;
+          }
+          markDone.run();
+          pathChanged = true;
+          app.toast("windows-hyperv".equals(step.id)
+            ? "Une fenêtre PowerShell administrateur est ouverte. Quand elle a fini, redémarre le PC."
+            : "Une fenêtre PowerShell administrateur est ouverte : suis-la jusqu'au bout.");
+        }));
+        return;
+      }
+      Map<String, String> secrets = askSecrets(app, step.cmd);
+      if (secrets == null) return;
+      markDone.run();
+      // Après une installation en administrateur, un shell neuf relit le Path : sbx y est trouvé.
+      helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, step.cmd, true, secrets, pathChanged);
+      pathChanged = false;
     });
     JPanel side = new JPanel(new BorderLayout());
     side.setOpaque(false);
