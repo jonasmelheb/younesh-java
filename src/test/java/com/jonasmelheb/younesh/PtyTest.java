@@ -34,6 +34,16 @@ class PtyTest {
     assertEquals(2, parent.size());
   }
 
+  // Un Younesh lancé depuis un terminal de Younesh n'hérite pas du fichier d'id ni du hook de ce terminal.
+  @Test
+  void cleanEnvRemovesTheVariablesYouneshGivesItsTerminals() {
+    Map<String, String> env = Pty.cleanEnv(Map.of(
+      "YOUNESH_ID_FILE", "/x/claude-ids/1", "YOUNESH_CLAUDE_SETTINGS", "/x/claude-hook.json",
+      "YOUNESH_ZDOTDIR", "/x/shell/zsh", "YOUNESH_USER_ZDOTDIR", "/home/moi/.config/zsh",
+      "ZDOTDIR", "/home/moi/.config/zsh", "YOUNESH_PTY_LOG", "1"));
+    assertEquals(Map.of("ZDOTDIR", "/home/moi/.config/zsh", "YOUNESH_PTY_LOG", "1"), env);
+  }
+
   @Test
   void getIgnoresCase() {
     Map<String, String> env = Map.of("PATH", "/bin");

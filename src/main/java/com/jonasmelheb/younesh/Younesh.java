@@ -101,6 +101,12 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     }
     setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
     setGlassPane(new Ui.Backdrop());
+    // Le hook de Claude et l'intégration des shells, avant le premier terminal ; les ids des discussions disparues s'en vont.
+    Reprise.install(Store.dir());
+    java.util.Set<String> known = new java.util.HashSet<>();
+    store.sessions.forEach(x -> known.add(x.id));
+    store.closed.forEach(x -> known.add(x.id));
+    Reprise.prune(Store.dir(), known);
 
     sidebar = new Sidebar(store, terms, branches, this);
     sidebarScroll = new JScrollPane(sidebar);
@@ -390,7 +396,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     return terms.computeIfAbsent(s.id, id -> {
       Term t = new Term(s, () -> theme, () -> store.settings);
       t.applyTheme(theme);
-      t.widget.getTerminal().addApplicationTitleListener(title -> SwingUtilities.invokeLater(() -> applyClaudeTitle(s, title)));
+      t.widget.getTerminal().addApplicationTitleListener(title -> SwingUtilities.invokeLater(() -> {
+        applyClaudeTitle(s, title);
+        noteClaudeLive(t);
+      }));
       t.onRestart(() -> start(t));
       t.onClose(() -> close(s, true));
       terminals.add(t.view, s.id);
@@ -429,15 +438,32 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     String cwd = firstDir(s.cwd, store.settings.defaultCwd, System.getProperty("user.home"));
     // Une connexion SSH lance ssh sans shell autour : quand elle se ferme, la barre propose de se reconnecter.
     List<String> line;
+    Map<String, String> hookEnv = Map.of();
+    boolean resumes = false;
     if (s.ssh != null) {
       line = Ssh.command(Pty.freshEnv(), s.ssh, List.of());
     } else {
-      String cmd = "sandbox".equals(s.kind) && s.sbx != null ? Sbx.startup(Sbx.config(store.settings), s, shell) : Shells.startupCommand(s, shell);
-      line = followsCwd(s) ? Shells.announcingLine(shell) : Shells.commandLine(shell, cmd);
+      // Claude en local : l'id noté par le hook, et la reprise seulement si sa conversation existe (Reprise).
+      boolean hooked = Reprise.hooked(s, shell);
+      Path data = Store.dir();
+      Map<String, String> parent = hooked ? Pty.freshEnv() : Map.of();
+      String before = s.claudeId;
+      Shells.Claude c = hooked ? Reprise.claude(data, s, parent) : new Shells.Claude(null, s.claudeId, false);
+      if (!Objects.equals(before, s.claudeId)) save();
+      resumes = Shells.resumesInShell(s, c);
+      // Pas relancé : Claude ne tourne pas dans ce nouveau shell, tant que son titre ne le dit pas.
+      if (s.claudeLive && !resumes) {
+        s.claudeLive = false;
+        save();
+      }
+      String cmd = "sandbox".equals(s.kind) && s.sbx != null ? Sbx.startup(Sbx.config(store.settings), s, shell) : Shells.startupCommand(s, shell, c);
+      line = Shells.line(shell, cmd, followsCwd(s), hooked ? data : null);
+      if (hooked) hookEnv = Reprise.env(data, s, shell, parent);
     }
     Pty pty;
     try {
       Map<String, String> env = new HashMap<>(s.ssh == null && followsCwd(s) ? Shells.announcingEnv(shell) : Map.of());
+      env.putAll(hookEnv);
       // Les secrets d'une étape vont dans l'environnement du shell, une seule fois : jamais tapés ni enregistrés.
       Map<String, String> secrets = secretEnvs.remove(s.id);
       if (secrets != null) env.putAll(secrets);
@@ -450,8 +476,9 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       t.exited = true;
       return;
     }
+    // Claude relancé dans un terminal : il redessine sa conversation, l'ancien texte ferait doublon.
     String saved = buffers.remove(s.id);
-    if (saved != null && keepsBuffer(s)) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
+    if (saved != null && keepsBuffer(s) && !resumes) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
     t.pty = pty;
     if ("sandbox".equals(s.kind) && s.sbx != null) t.showLoading(s.sbx.created ? "Démarrage de la sandbox" : "Création de la sandbox");
     t.widget.setTtyConnector(pty);
@@ -489,6 +516,8 @@ final class Younesh extends JFrame implements Sidebar.Actions {
         t.running = false;
         t.exited = true;
         t.attention = false;
+        t.inClaude = false;
+        noteClaudeLive(t);
         t.showExit(exit);
         sidebar.repaint();
         activeDot.repaint();
@@ -526,7 +555,13 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     int open = text.lastIndexOf("\u001b]9;9;");
     int keep = open >= end && text.length() - open < 4096 ? open : Math.max(end, text.length() - 6);
     t.cwdTail = text.substring(keep);
-    if (dir != null) setCwd(t.session, dir);
+    if (dir == null) return;
+    setCwd(t.session, dir);
+    // L'invite est revenue : Claude ne tourne plus dans ce terminal, même si son titre « ✳ » est resté.
+    if (t.inClaude) {
+      t.inClaude = false;
+      SwingUtilities.invokeLater(() -> noteClaudeLive(t));
+    }
   }
 
   private void setCwd(Store.Session s, String dir) {
@@ -601,7 +636,11 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private void rememberClosed(Store.Session s, Term t) {
     if (t != null && store.settings.restore && keepsBuffer(s)) buffers.put(s.id, Buffers.serialize(t.widget.getTerminalTextBuffer()));
     store.closed.add(s);
-    while (store.closed.size() > CLOSED_MAX) buffers.remove(store.closed.remove(0).id);
+    while (store.closed.size() > CLOSED_MAX) {
+      Store.Session gone = store.closed.remove(0);
+      buffers.remove(gone.id);
+      Reprise.forget(Store.dir(), gone.id);
+    }
     toast("« " + s.name + " » est fermée.", 8000, "Rouvrir", this::reopenClosed);
   }
 
@@ -749,6 +788,15 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     s.name = name;
     sidebar.rebuild();
     updateTopbar();
+    save();
+  }
+
+  // Un terminal retient si Claude y tourne (titre « ✳ ») : enregistré à chaque changement, il vaut à la fermeture de
+  // Younesh ce qu'il valait à cet instant, et Claude est relancé au démarrage suivant (Shells.resumesInShell).
+  private void noteClaudeLive(Term t) {
+    Store.Session s = t.session;
+    if (!"shell".equals(s.kind) || s.claudeLive == t.inClaude || store.session(s.id) == null) return;
+    s.claudeLive = t.inClaude;
     save();
   }
 
@@ -944,6 +992,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       + (linked.isEmpty() ? "" : " Ses " + linked.size() + " tunnel(s) seront supprimés."))) return;
     for (Store.Tunnel tn : linked) Ssh.delete(this, tn);
     if (s.helper == null && (s.sbx == null || !s.sbx.removed)) rememberClosed(s, t);
+    else Reprise.forget(Store.dir(), s.id);   // ne pourra pas être rouverte
     terms.remove(s.id);
     if (t != null) {
       Pty pty = t.pty;
