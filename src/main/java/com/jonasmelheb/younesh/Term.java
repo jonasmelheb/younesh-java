@@ -6,7 +6,10 @@ import com.jediterm.terminal.HyperlinkStyle;
 import com.jediterm.terminal.TerminalColor;
 import com.jediterm.terminal.TerminalDisplay;
 import com.jediterm.terminal.TextStyle;
+import com.jediterm.core.input.MouseEvent;
 import com.jediterm.terminal.emulator.ColorPalette;
+import com.jediterm.terminal.emulator.mouse.MouseEventProcessingSettings;
+import com.jediterm.terminal.emulator.mouse.MouseMode;
 import com.jediterm.terminal.model.JediTerminal;
 import com.jediterm.terminal.model.StyleState;
 import com.jediterm.terminal.model.TerminalTextBuffer;
@@ -34,6 +37,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.awt.event.MouseWheelEvent;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +72,8 @@ final class Term {
     this.session = session;
     // Maj+Entrée = retour à la ligne dans Claude, même lancé à la main dans un shell.
     // Ailleurs, Échap+Entrée effacerait la ligne de PowerShell : la touche reste normale.
+    // Dans Claude (sandbox comprise), la souris sélectionne sans Maj même quand Claude la capture : voir Panel.
+    BooleanSupplier claude = () -> "claude".equals(session.kind) || "sandbox".equals(session.kind) || inClaude;
     this.widget = new JediTermWidget(120, 30, new Settings(theme, settings, () -> "claude".equals(session.kind) || inClaude)) {
       @Override
       protected StyleState createDefaultStyle() {
@@ -76,18 +82,12 @@ final class Term {
 
       @Override
       protected TerminalPanel createTerminalPanel(SettingsProvider provider, StyleState style, TerminalTextBuffer buffer) {
-        return new TerminalPanel(provider, buffer, style) {
-          // Lissage en gris, comme Windows Terminal : pas de franges colorées sur le texte du terminal.
-          @Override
-          protected void setupAntialiasing(Graphics g) {
-            if (g instanceof Graphics2D g2) g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-          }
-        };
+        return new Panel(provider, buffer, style, claude);
       }
 
       @Override
       protected JediTerminal createTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
-        return new LinkTerminal(display, buffer, style);
+        return new LinkTerminal(display, buffer, style, claude);
       }
     };
     widget.getTerminal().addApplicationTitleListener(t -> inClaude = CLAUDE_TITLE.matcher(t.trim()).matches());
@@ -264,17 +264,39 @@ final class Term {
 
   // Les liens OSC 8 (texte cliquable qui cache l'adresse) : JediTerm ne les souligne qu'au survol et garde leur
   // couleur après le lien. Ici, bleu souligné comme les autres liens, puis retour au style d'avant.
-  private static final class LinkTerminal extends JediTerminal {
+  // Le style d'avant n'est noté qu'en dehors d'un lien : la norme OSC 8 permet d'ouvrir un lien sans fermer le
+  // précédent, et noter alors le style du premier lien le laissait en place pour de bon (même ESC[0m garde le lien
+  // dans JediTerm), si bien que tout le texte restait souligné jusqu'au redémarrage.
+  static final class LinkTerminal extends JediTerminal {
     private final StyleState style;
-    private TextStyle beforeLink;
+    private final BooleanSupplier localMouse;
+    private TextStyle beforeLink;   // non nul tant qu'un lien est ouvert
 
-    LinkTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
+    LinkTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style, BooleanSupplier localMouse) {
       super(display, buffer, style);
       this.style = style;
+      this.localMouse = localMouse;
+    }
+
+    // Dans Claude, les clics et le glisser servent à sélectionner (Panel) : ils ne partent plus au programme, sinon
+    // Claude ferait sa propre sélection par-dessus. La molette et le survol lui arrivent toujours.
+    @Override
+    public boolean onMouseEvent(int x, int y, MouseEvent event, MouseEventProcessingSettings settings) {
+      if (localMouse.getAsBoolean() && !toProgram(event)) return false;
+      return super.onMouseEvent(x, y, event, settings);
+    }
+
+    static boolean toProgram(MouseEvent event) {
+      return event.getType() == MouseEvent.Type.WHEEL || event.getType() == MouseEvent.Type.MOVED;
     }
 
     @Override
     public void setLinkUriStarted(String uri) {
+      // Un nouveau lien ferme le précédent : on repart du style d'avant le premier.
+      if (beforeLink != null) {
+        if (style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+        beforeLink = null;
+      }
       TextStyle before = style.getCurrent();
       super.setLinkUriStarted(uri);
       if (style.getCurrent() instanceof HyperlinkStyle link) {
@@ -287,12 +309,39 @@ final class Term {
 
     @Override
     public void setLinkUriFinished() {
-      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) {
-        style.setCurrent(beforeLink);
-        beforeLink = null;
-      } else {
-        super.setLinkUriFinished();
-      }
+      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+      else super.setLinkUriFinished();
+      beforeLink = null;
+    }
+  }
+
+  // Quand le programme capture la souris (Claude Code le fait), JediTerm, comme xterm.js, ne sélectionne qu'avec Maj.
+  // Dans Claude, on sélectionne sans Maj, puis Ctrl+C copie (Settings) : les clics et le glisser restent ici,
+  // la molette suit la règle habituelle (elle fait défiler Claude). Ailleurs (vim, tmux par ssh…), rien ne change.
+  static final class Panel extends TerminalPanel {
+    private final BooleanSupplier localMouse;
+    private volatile boolean reporting;
+
+    Panel(SettingsProvider provider, TerminalTextBuffer buffer, StyleState style, BooleanSupplier localMouse) {
+      super(provider, buffer, style);
+      this.localMouse = localMouse;
+    }
+
+    @Override
+    public void terminalMouseModeSet(MouseMode mode) {
+      super.terminalMouseModeSet(mode);
+      reporting = mode != MouseMode.MOUSE_REPORTING_NONE;
+    }
+
+    @Override
+    public boolean isLocalMouseAction(java.awt.event.MouseEvent e) {
+      return super.isLocalMouseAction(e) || (reporting && !(e instanceof MouseWheelEvent) && localMouse.getAsBoolean());
+    }
+
+    // Lissage en gris, comme Windows Terminal : pas de franges colorées sur le texte du terminal.
+    @Override
+    protected void setupAntialiasing(Graphics g) {
+      if (g instanceof Graphics2D g2) g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
     }
   }
 
