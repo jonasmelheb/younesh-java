@@ -85,7 +85,7 @@ final class Reprise {
       Files.createDirectories(zsh);
       write(zsh.resolve(".zshenv"), ZSHENV);
       write(zsh.resolve(".zprofile"), zshStage(".zprofile", ""));
-      write(zsh.resolve(".zshrc"), zshStage(".zshrc", Shells.POSIX_CLAUDE + "\n[[ -o login ]] || __younesh_restore\n"));
+      write(zsh.resolve(".zshrc"), zshStage(".zshrc", Shells.POSIX_CLAUDE + "\n" + ZSH_PROMPT + "\n[[ -o login ]] || __younesh_restore\n"));
       write(zsh.resolve(".zlogin"), zshStage(".zlogin", "__younesh_restore\n"));
       write(bashrc(data, false), bash(false));
       write(bashrc(data, true), bash(true));
@@ -116,6 +116,9 @@ final class Reprise {
     ZDOTDIR=$YOUNESH_ZDOTDIR
     [[ -o interactive || -o login ]] || __younesh_restore
     """;
+
+  // À chaque invite, zsh annonce son dossier (OSC 9;9) comme PowerShell : Younesh sait aussi que Claude ne tourne plus.
+  static final String ZSH_PROMPT = "__younesh_prompt() { printf '\\e]9;9;%s\\e\\\\' \"$PWD\"; }; precmd_functions+=(__younesh_prompt)";
 
   static String zshStage(String file, String after) {
     return "# Younesh : intégration de shell. Ce fichier est réécrit à chaque démarrage de Younesh.\n"

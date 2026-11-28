@@ -330,6 +330,8 @@ class RepriseTest {
     assertTrue(out.contains("ARGS:[--settings][" + hook + "][--model][x][--resume][abc]"), out);
     assertTrue(out.contains("ARGS:[--model][x][--settings][mien][-p]"), out);
     assertTrue(out.contains("fin-42 zdotdir=aucun"), out);   // le ZDOTDIR de l'utilisateur lui est rendu
+    // L'invite annonce le dossier (sur Mac, $PWD peut passer par /private, le vrai chemin du dossier temporaire).
+    assertTrue(out.contains("\u001b]9;9;" + home + "\u001b\\") || out.contains("\u001b]9;9;" + home.toRealPath() + "\u001b\\"), out);
 
     // Commande de démarrage, puis le shell relancé par exec : la fonction y est toujours.
     String startup = "echo \"debut-$((1+1))\"";

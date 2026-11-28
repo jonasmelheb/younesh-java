@@ -60,6 +60,7 @@ public final class Pty extends ProcessTtyConnector {
     Map<String, String> env = new HashMap<>(parent);
     boolean fromClaude = env.containsKey("CLAUDECODE") || env.containsKey("CLAUDE_CODE_CHILD_SESSION");
     CLAUDE_MARKERS.forEach(env::remove);
+    Reprise.ENV.forEach(env::remove);   // posées par Younesh pour ses terminaux (hook de Claude, ZDOTDIR de zsh)
     if (fromClaude) {
       // Posées par l'outil de commandes de Claude, pas par l'utilisateur : un vrai terminal a des couleurs.
       env.remove("NO_COLOR");

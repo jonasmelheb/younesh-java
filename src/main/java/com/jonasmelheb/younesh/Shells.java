@@ -189,7 +189,7 @@ public final class Shells {
   }
 
   // À chaque invite, le shell annonce son dossier (OSC 9;9), ce que PowerShell, cmd et Git Bash ne font pas seuls.
-  // Hors de Windows, zsh ne peut pas être configuré de l'extérieur : Younesh lit le dossier sur son processus.
+  // Hors de Windows, Younesh lit le dossier sur le processus du shell ; le zsh de Younesh l'annonce aussi (Reprise).
   private static final String PS_ANNOUNCE_CWD = "$global:__younesh_prompt=$function:prompt;function global:prompt{try{if($PWD.Provider.Name -eq 'FileSystem'){[Console]::Write('{0}]9;9;{1}{0}\\' -f [char]27,$PWD.ProviderPath)}}catch{};& $global:__younesh_prompt}";
 
   public static List<String> announcingLine(Shell shell) {
