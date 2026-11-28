@@ -388,8 +388,10 @@ final class Sbx {
   // secrets : { NOM: valeur } des {secret:NOM} de text. Le shell est (re)lancé avec ces variables, et la commande
   // tapée ne contient que leur nom : la valeur n'est jamais affichée, ni gardée dans l'historique du shell.
   // fresh : relance aussi le shell sans secret, pour qu'il relise le Path (un programme vient d'être installé).
+  // Un shell lancé avec des secrets les garde si Ctrl+C a empêché leur effacement : il est relancé à neuf ensuite.
   static Store.Session helper(Younesh app, String name, String cwd, String folderId, String text, boolean enter, Map<String, String> secrets, boolean fresh) {
     Store.Session h = app.store.sessions.stream().filter(x -> name.equals(x.helper)).findFirst().orElse(null);
+    if (h != null && app.secretShells.remove(h.id)) fresh = true;
     if (!secrets.isEmpty() || fresh) {
       boolean isNew = h == null;
       if (isNew) {
@@ -403,7 +405,12 @@ final class Sbx {
       Map<String, String> env = new LinkedHashMap<>(secrets);
       if (!secrets.isEmpty() && shell != null && "wsl".equals(shell.id())) env.put("WSLENV", String.join(":", secrets.keySet().stream().map(n -> n + "/u").toList()));
       h.prefill = new Store.Prefill(secretCommand(text, shell), enter);
-      if (!secrets.isEmpty()) app.secretEnvs.put(h.id, env);
+      if (!secrets.isEmpty()) {
+        // Une commande qui attend ses secrets n'est tapée que dans le shell lancé avec eux (Younesh.start).
+        h.prefill.secret = true;
+        app.secretEnvs.put(h.id, env);
+        app.secretShells.add(h.id);
+      }
       if (isNew) app.createSession(h);
       else app.restart(h);
       app.save();
@@ -878,6 +885,11 @@ final class Sbx {
         }));
         return;
       }
+      String problem = secretProblem(step.cmd, helperShell(app, "Préparation du poste (sbx)"));
+      if (problem != null) {
+        app.error(problem);
+        return;
+      }
       Map<String, String> secrets = askSecrets(app, step.cmd);
       if (secrets == null) return;
       markDone.run();
@@ -895,6 +907,12 @@ final class Sbx {
     return r;
   }
 
+  // Le shell de la discussion d'aide : le sien si elle existe, sinon le shell par défaut.
+  static Shells.Shell helperShell(Younesh app, String name) {
+    Store.Session h = app.store.sessions.stream().filter(x -> name.equals(x.helper)).findFirst().orElse(null);
+    return Shells.find(h != null && h.shell != null ? h.shell : app.store.settings.defaultShell);
+  }
+
   static Set<String> secretNames(String cmd) {
     Set<String> names = new LinkedHashSet<>();
     Matcher mm = SECRET.matcher(cmd);
@@ -902,23 +920,94 @@ final class Sbx {
     return names;
   }
 
-  private static final Pattern SECRET_QUOTED = Pattern.compile("(['\"]?)\\{secret:(\\w+)\\}\\1");
+  private static String family(Shells.Shell shell) {
+    return shell == null ? "posix" : shell.family();
+  }
 
-  // La commande tapée dans le shell : chaque {secret:NOM} (guillemets autour compris) devient la variable NOM
-  // du shell, effacée juste après la commande.
+  // Pour chaque caractère de cmd : 0 hors guillemets, '"' entre guillemets, '\'' entre apostrophes (le guillemet
+  // ouvrant compte comme dehors, le fermant comme dedans). L'échappement suit le shell : \ (posix), ` (PowerShell),
+  // ^ (cmd). L'apostrophe compte partout, cmd compris : un secret entre apostrophes y garderait les apostrophes.
+  static char[] quotes(String cmd, String family) {
+    char esc = "powershell".equals(family) ? '`' : "cmd".equals(family) ? '^' : '\\';
+    char[] ctx = new char[cmd.length()];
+    char q = 0;
+    for (int i = 0; i < cmd.length(); i++) {
+      char c = cmd.charAt(i);
+      ctx[i] = q;
+      if (q != '\'' && c == esc && i + 1 < cmd.length() && !("cmd".equals(family) && q == '"')) {
+        ctx[++i] = q;
+      } else if (q == 0 && (c == '"' || c == '\'')) {
+        q = c;
+      } else if (q == c) {
+        q = 0;
+      }
+    }
+    return ctx;
+  }
+
+  // Un {secret:NOM} dans un texte entre apostrophes : le shell n'y remplace pas les variables, et la commande partirait
+  // avec « $env:NOM » au lieu de la valeur. Seul '{secret:NOM}', apostrophes collées au secret, reste accepté : elles
+  // sont retirées. Rend le message à afficher, ou null.
+  static String secretProblem(String cmd, Shells.Shell shell) {
+    String family = family(shell);
+    char[] ctx = quotes(cmd, family);
+    Matcher m = SECRET.matcher(cmd);
+    while (m.find()) {
+      if (ctx[m.start()] == '\'' && !wrapped(cmd, ctx, m.start(), m.end())) {
+        return "Dans cette commande, {secret:" + m.group(1) + "} est dans un texte entre apostrophes ('…') : le shell n'y remplace pas "
+          + "les variables, et le secret ne serait pas transmis.\n\nMets ce texte entre guillemets (\"…\") dans la configuration "
+          + "(Configurer sbx), puis relance l'étape.";
+      }
+    }
+    return null;
+  }
+
+  // Le secret est seul entre ses guillemets : "{secret:NOM}" ou '{secret:NOM}'.
+  private static boolean wrapped(String cmd, char[] ctx, int start, int end) {
+    char q = ctx[start];
+    return q != 0 && start > 0 && end < cmd.length() && cmd.charAt(start - 1) == q && ctx[start - 1] == 0
+      && cmd.charAt(end) == q && ctx[end] == q;
+  }
+
+  // La commande tapée dans le shell : chaque {secret:NOM} devient la variable NOM du shell, entre guillemets, puis la
+  // variable est effacée. En PowerShell, l'effacement est dans un finally : il a lieu même après Ctrl+C.
+  // Ailleurs, Ctrl+C l'empêche : le shell d'aide est donc relancé à neuf avant l'étape suivante (helper).
   static String secretCommand(String cmd, Shells.Shell shell) {
     Set<String> names = secretNames(cmd);
     if (names.isEmpty()) return cmd;
-    String family = shell == null ? "posix" : shell.family();
-    Matcher m = SECRET_QUOTED.matcher(cmd);
+    String family = family(shell);
+    String problem = secretProblem(cmd, shell);
+    if (problem != null) throw new IllegalArgumentException(problem);
+    char[] ctx = quotes(cmd, family);
+    Matcher m = SECRET.matcher(cmd);
     StringBuilder body = new StringBuilder();
+    int last = 0;
     while (m.find()) {
-      String n = m.group(2);
-      String ref = "powershell".equals(family) ? "$env:" + n : "cmd".equals(family) ? "%" + n + "%" : "\"$" + n + "\"";
-      m.appendReplacement(body, Matcher.quoteReplacement(ref));
+      int start = m.start(), end = m.end();
+      boolean whole = wrapped(cmd, ctx, start, end);
+      boolean inDouble = ctx[start] == '"' && !whole;
+      if (whole) {
+        start--;
+        end++;
+      }
+      char next = end < cmd.length() ? cmd.charAt(end) : ' ';
+      boolean braces = Character.isLetterOrDigit(next) || next == '_' || next == ':';
+      String n = m.group(1);
+      String ref = switch (family) {
+        case "powershell" -> braces ? "${env:" + n + "}" : "$env:" + n;
+        case "cmd" -> inDouble ? "%" + n + "%" : "\"%" + n + "%\"";
+        default -> {
+          String v = braces ? "${" + n + "}" : "$" + n;
+          yield inDouble ? v : "\"" + v + "\"";
+        }
+      };
+      body.append(cmd, last, start).append(ref);
+      last = end;
     }
-    m.appendTail(body);
-    if ("powershell".equals(family)) return body + "; " + String.join("; ", names.stream().map(n -> "Remove-Item Env:" + n).toList());
+    body.append(cmd.substring(last));
+    if ("powershell".equals(family)) {
+      return "try { " + body + " } finally { " + String.join("; ", names.stream().map(n -> "Remove-Item Env:" + n + " -ErrorAction SilentlyContinue").toList()) + " }";
+    }
     if ("cmd".equals(family)) return body + " & " + String.join(" & ", names.stream().map(n -> "set \"" + n + "=\"").toList());
     return body + "; unset " + String.join(" ", names);
   }

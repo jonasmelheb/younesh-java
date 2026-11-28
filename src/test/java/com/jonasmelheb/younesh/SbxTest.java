@@ -16,8 +16,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SbxTest {
@@ -250,9 +252,10 @@ class SbxTest {
   @Test
   void secretCommandNamesTheVariableNeverTheValueThenClearsIt() {
     String cmd = "sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value {secret:GITLAB_TOKEN}";
-    assertEquals("sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value $env:GITLAB_TOKEN; Remove-Item Env:GITLAB_TOKEN",
+    assertEquals("try { sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value $env:GITLAB_TOKEN }"
+        + " finally { Remove-Item Env:GITLAB_TOKEN -ErrorAction SilentlyContinue }",
       Sbx.secretCommand(cmd, PWSH));
-    assertEquals("sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value %GITLAB_TOKEN% & set \"GITLAB_TOKEN=\"",
+    assertEquals("sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value \"%GITLAB_TOKEN%\" & set \"GITLAB_TOKEN=\"",
       Sbx.secretCommand(cmd, CMD));
     assertEquals("sbx secret set-custom --host git.example.com --env GITLAB_TOKEN --value \"$GITLAB_TOKEN\"; unset GITLAB_TOKEN",
       Sbx.secretCommand(cmd, BASH));
@@ -260,10 +263,58 @@ class SbxTest {
 
   @Test
   void secretCommandDropsQuotesHandlesSeveralAndLeavesPlainCommands() {
-    assertEquals("login $env:A $env:B $env:A; Remove-Item Env:A; Remove-Item Env:B",
+    assertEquals("try { login $env:A $env:B $env:A } finally { Remove-Item Env:A -ErrorAction SilentlyContinue; Remove-Item Env:B -ErrorAction SilentlyContinue }",
       Sbx.secretCommand("login '{secret:A}' \"{secret:B}\" {secret:A}", PWSH));
     assertEquals("login --user=\"$U\"; unset U", Sbx.secretCommand("login --user={secret:U}", BASH));
+    assertEquals("login \"$A\" \"$B\"; unset A B", Sbx.secretCommand("login '{secret:A}' \"{secret:B}\"", BASH));
     assertEquals("sbx login", Sbx.secretCommand("sbx login", PWSH));
+  }
+
+  // Sous cmd, %NOM% reste entre guillemets : une valeur avec espace, & ou | ne coupe pas la commande.
+  @Test
+  void secretUnderCmdStaysBetweenDoubleQuotes() {
+    assertEquals("login \"%T%\" & set \"T=\"", Sbx.secretCommand("login \"{secret:T}\"", CMD));
+    assertEquals("login --t=\"%T%\" & set \"T=\"", Sbx.secretCommand("login --t={secret:T}", CMD));
+    assertEquals("curl -H \"Authorization: Bearer %T%\" & set \"T=\"", Sbx.secretCommand("curl -H \"Authorization: Bearer {secret:T}\"", CMD));
+  }
+
+  // Dans un texte entre guillemets, la variable y est remplacée par le shell ; une lettre collée derrière ne
+  // change pas son nom.
+  @Test
+  void secretInsideDoubleQuotesOrFollowedByLetters() {
+    assertEquals("try { curl -H \"Authorization: Bearer $env:T\" } finally { Remove-Item Env:T -ErrorAction SilentlyContinue }",
+      Sbx.secretCommand("curl -H \"Authorization: Bearer {secret:T}\"", PWSH));
+    assertEquals("curl -H \"Authorization: Bearer $T\"; unset T", Sbx.secretCommand("curl -H \"Authorization: Bearer {secret:T}\"", BASH));
+    assertEquals("try { x ${env:T}abc } finally { Remove-Item Env:T -ErrorAction SilentlyContinue }", Sbx.secretCommand("x {secret:T}abc", PWSH));
+    assertEquals("x \"${T}\"abc; unset T", Sbx.secretCommand("x {secret:T}abc", BASH));
+    // Une apostrophe dans un texte entre guillemets n'ouvre rien.
+    assertNull(Sbx.secretProblem("echo \"it's {secret:T}\"", PWSH));
+  }
+
+  // Entre apostrophes, aucun shell ne remplace la variable : la commande partirait avec « $env:T » littéral.
+  @Test
+  void secretInsideSingleQuotedTextIsRefusedWithAMessage() {
+    String cmd = "curl -H 'Authorization: Bearer {secret:T}' https://example.com";
+    for (Shells.Shell sh : List.of(PWSH, CMD, BASH)) {
+      String problem = Sbx.secretProblem(cmd, sh);
+      assertNotNull(problem, sh.name());
+      assertTrue(problem.contains("{secret:T}") && problem.contains("apostrophes"), problem);
+      assertThrows(IllegalArgumentException.class, () -> Sbx.secretCommand(cmd, sh));
+    }
+    // '{secret:T}' seul entre ses apostrophes reste accepté : elles sont retirées, comme avant.
+    assertNull(Sbx.secretProblem("login '{secret:T}'", PWSH));
+    // Une apostrophe échappée n'ouvre pas de texte.
+    assertNull(Sbx.secretProblem("echo it\\'s {secret:T}", BASH));
+    assertNull(Sbx.secretProblem("echo it`'s {secret:T}", PWSH));
+    assertNull(Sbx.secretProblem("sbx login", BASH));
+  }
+
+  // Ctrl+C pendant la commande : en PowerShell, finally efface quand même la variable.
+  @Test
+  void powershellClearsTheSecretEvenAfterCtrlC() {
+    String typed = Sbx.secretCommand("sbx secret set x --value {secret:T}; sbx version", PWSH);
+    assertTrue(typed.startsWith("try { sbx secret set x --value $env:T; sbx version }"), typed);
+    assertTrue(typed.endsWith("finally { Remove-Item Env:T -ErrorAction SilentlyContinue }"), typed);
   }
 
   @Test

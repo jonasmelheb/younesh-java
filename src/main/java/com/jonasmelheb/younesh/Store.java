@@ -58,6 +58,7 @@ public final class Store {
   public static final class Prefill {
     public String text;
     public boolean enter;
+    public boolean secret;   // attend des secrets donnés au shell : jamais tapée dans un shell lancé sans eux
 
     Prefill(String text, boolean enter) {
       this.text = text;
@@ -112,6 +113,8 @@ public final class Store {
         if (s.tunnels == null) s.tunnels = new ArrayList<>();
         if (s.settings.sbxLastInstalls == null) s.settings.sbxLastInstalls = new ArrayList<>();
         if (s.settings.sbxDone == null) s.settings.sbxDone = new java.util.HashMap<>();
+        // Les secrets ne survivent pas à Younesh : une commande qui les attendait ne sera jamais tapée.
+        for (Session x : s.sessions) if (x.prefill != null && x.prefill.secret) x.prefill = null;
         return s;
       }
     } catch (IOException | RuntimeException ignored) {

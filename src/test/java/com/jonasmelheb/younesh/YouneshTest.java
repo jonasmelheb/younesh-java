@@ -81,4 +81,20 @@ class YouneshTest {
     Younesh.dropUnkept(buffers, store);
     assertEquals(java.util.Map.of(shell.id, "ls", closedShell.id, "pwd"), buffers);
   }
+
+  // Une commande qui attend des secrets n'est jamais tapée dans un shell lancé sans eux (variables vides).
+  @Test
+  void secretPrefillIsDroppedWithoutItsSecrets() {
+    Store.Session s = new Store.Session();
+    s.prefill = new Store.Prefill("sbx login --token $env:T", true);
+    s.prefill.secret = true;
+    assertFalse(Younesh.dropSecretPrefill(s, true));
+    assertTrue(s.prefill != null);
+    assertTrue(Younesh.dropSecretPrefill(s, false));
+    assertNull(s.prefill);
+
+    s.prefill = new Store.Prefill("sbx version", true);
+    assertFalse(Younesh.dropSecretPrefill(s, false));
+    assertEquals("sbx version", s.prefill.text);
+  }
 }

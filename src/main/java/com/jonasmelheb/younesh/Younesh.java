@@ -61,6 +61,8 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private final Map<String, String> buffers = store.settings.restore ? Buffers.load() : new HashMap<>();
   // id -> { NOM: valeur } pour le prochain lancement du shell, en mémoire seulement.
   final Map<String, Map<String, String>> secretEnvs = new HashMap<>();
+  // Discussions d'aide dont le shell a été lancé avec des secrets : relancées à neuf avant de resservir.
+  final java.util.Set<String> secretShells = new java.util.HashSet<>();
   private final Map<String, Term> terms = new HashMap<>();
   private final Map<String, String> branches = new HashMap<>();
   private Theme theme = Theme.of(store.settings.theme);
@@ -414,6 +416,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     Store.Session s = t.session;
     Shells.Shell shell = Shells.find(s.shell != null ? s.shell : store.settings.defaultShell);
     if (shell == null && s.ssh == null) {
+      dropSecretPrefill(s, false);
       error("Aucun shell trouvé sur ce PC.");
       return;
     }
@@ -438,8 +441,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       // Les secrets d'une étape vont dans l'environnement du shell, une seule fois : jamais tapés ni enregistrés.
       Map<String, String> secrets = secretEnvs.remove(s.id);
       if (secrets != null) env.putAll(secrets);
+      if (dropSecretPrefill(s, secrets != null)) toast("La commande avec un secret n'a pas été retapée : relance l'étape depuis « Préparer le poste ».");
       pty = Pty.start(line, cwd, s.name, env, (buf, off, len) -> onOutput(t, buf, off, len));
     } catch (IOException | RuntimeException e) {
+      dropSecretPrefill(s, false);
       error(s.ssh != null ? "ssh est introuvable sur ce PC. Installe le « Client OpenSSH » : Paramètres › Système › Fonctionnalités facultatives."
         : "Impossible de lancer " + shell.name() + " :\n" + e.getMessage());
       t.exited = true;
@@ -558,6 +563,14 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     } catch (java.io.IOException | RuntimeException e) {
       return null;
     }
+  }
+
+  // Une commande qui attend des secrets, sans eux dans ce shell (Younesh relancé entre-temps, shell qui n'a pas
+  // démarré…) : oubliée, sinon elle partirait avec des variables vides.
+  static boolean dropSecretPrefill(Store.Session s, boolean withSecrets) {
+    if (s.prefill == null || !s.prefill.secret || withSecrets) return false;
+    s.prefill = null;
+    return true;
   }
 
   // Contenu gardé d'une session à l'autre : shells et SSH, sauf les discussions d'aide de Younesh.
