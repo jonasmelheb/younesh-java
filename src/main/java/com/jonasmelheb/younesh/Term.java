@@ -3,10 +3,17 @@ package com.jonasmelheb.younesh;
 import com.jediterm.core.util.TermSize;
 import com.jediterm.core.Color;
 import com.jediterm.terminal.HyperlinkStyle;
+import com.jediterm.core.typeahead.TerminalTypeAheadManager;
+import com.jediterm.terminal.Terminal;
 import com.jediterm.terminal.TerminalColor;
+import com.jediterm.terminal.TerminalDataStream;
+import com.jediterm.terminal.TerminalStarter;
+import com.jediterm.terminal.TtyBasedArrayDataStream;
+import com.jediterm.terminal.TtyConnector;
 import com.jediterm.terminal.TerminalDisplay;
 import com.jediterm.terminal.TextStyle;
 import com.jediterm.terminal.emulator.ColorPalette;
+import com.jediterm.terminal.emulator.JediEmulator;
 import com.jediterm.terminal.model.JediTerminal;
 import com.jediterm.terminal.model.StyleState;
 import com.jediterm.terminal.model.TerminalTextBuffer;
@@ -23,6 +30,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.text.StyleContext;
 import java.awt.BorderLayout;
@@ -32,6 +40,8 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.net.URI;
@@ -83,6 +93,19 @@ final class Term {
       protected JediTerminal createTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
         return new LinkTerminal(display, buffer, style);
       }
+
+      // Comme JediTermWidget.createTerminalStarter, avec l'émulateur qui gère OSC 52 (presse-papiers) : Osc52.
+      @Override
+      protected TerminalStarter createTerminalStarter(JediTerminal terminal, TtyConnector connector) {
+        TerminalTypeAheadManager typeAhead = getTypeAheadManager();
+        return new TerminalStarter(terminal, connector, new TtyBasedArrayDataStream(connector, typeAhead::onTerminalStateChanged),
+          typeAhead, getExecutorServiceManager()) {
+          @Override
+          protected JediEmulator createEmulator(TerminalDataStream stream, Terminal t) {
+            return new Osc52.Emulator(stream, t, Term::copy);
+          }
+        };
+      }
     };
     widget.getTerminal().addApplicationTitleListener(t -> inClaude = CLAUDE_TITLE.matcher(t.trim()).matches());
     widget.addHyperlinkFilter(Term::links);
@@ -132,6 +155,17 @@ final class Term {
       items.add(new LinkResultItem(m.start(), m.start() + url.length(), new LinkInfo(() -> open(target))));
     }
     return items.isEmpty() ? null : new LinkResult(items);
+  }
+
+  // OSC 52 : le presse-papiers est rempli sur l'EDT, sans bloquer la lecture du terminal. Rien n'est noté nulle part.
+  static void copy(String text) {
+    SwingUtilities.invokeLater(() -> {
+      try {
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+      } catch (IllegalStateException ignored) {
+        // Presse-papiers occupé par un autre programme (Windows) : la copie est perdue, comme dans un navigateur.
+      }
+    });
   }
 
   private static void open(String url) {

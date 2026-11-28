@@ -200,11 +200,13 @@ public final class Pty extends ProcessTtyConnector {
     java.nio.file.Path file = logFile(name, ".log");
     if (file == null) return listener;
     long[] written = {0};
+    Osc52.LogFilter clipboard = new Osc52.LogFilter();   // ce qui est copié par OSC 52 n'entre pas dans le journal
     return (buf, off, len) -> {
+      String text = clipboard.apply(new String(buf, off, len));
       if (written[0] < 256 * 1024) {
         try {
           java.nio.file.Files.createDirectories(file.getParent());
-          java.nio.file.Files.writeString(file, new String(buf, off, len), StandardCharsets.UTF_8,
+          java.nio.file.Files.writeString(file, text, StandardCharsets.UTF_8,
             java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
           written[0] += len;
         } catch (IOException ignored) {
