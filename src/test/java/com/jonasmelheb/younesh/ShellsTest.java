@@ -81,6 +81,8 @@ class ShellsTest {
     List<String> ps = Shells.announcingLine(PWSH);
     assertEquals(List.of("pwsh.exe", "-NoLogo", "-NoExit", "-Command"), ps.subList(0, 4));
     assertEquals(5, ps.size());
+    // Entre les parenthèses de Write, la virgule sépare ses arguments : -f doit être dans ses propres parenthèses.
+    assertTrue(ps.get(4).contains("[Console]::Write(('{0}]9;9;{1}{0}\\' -f [char]27,$PWD.ProviderPath))"));
     assertEquals(List.of("/bin/bash", "-l"), Shells.announcingLine(BASH));
     assertEquals(List.of("cmd.exe"), Shells.announcingLine(CMD));
   }
