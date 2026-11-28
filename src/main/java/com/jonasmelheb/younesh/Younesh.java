@@ -59,6 +59,10 @@ import java.util.regex.Pattern;
 final class Younesh extends JFrame implements Sidebar.Actions {
   final Store store = Store.load();
   private final Map<String, String> buffers = store.settings.restore ? Buffers.load() : new HashMap<>();
+  // id -> { NOM: valeur } pour le prochain lancement du shell, en mémoire seulement.
+  final Map<String, Map<String, String>> secretEnvs = new HashMap<>();
+  // Discussions d'aide dont le shell a été lancé avec des secrets : relancées à neuf avant de resservir.
+  final java.util.Set<String> secretShells = new java.util.HashSet<>();
   private final Map<String, Term> terms = new HashMap<>();
   private final Map<String, String> branches = new HashMap<>();
   private Theme theme = Theme.of(store.settings.theme);
@@ -78,7 +82,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private Toasts toasts;
   // Les boutons d'icônes à côté de la recherche, et le compteur de tunnels en bas : visibles seulement si SSH est activé.
   private final JPanel icons = new JPanel(new GridLayout(1, 0, 6, 0));
-  private Ui.Btn quickBtn, sbxBtn, sshBtn, folderBtn;
+  private Ui.Btn sbxBtn, sshBtn, folderBtn;
   private final Ui.Btn tunnelsBtn = new Ui.Btn("", Ui.Kind.GHOST);
   private String screens;
   private TrayIcon tray;
@@ -196,17 +200,13 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     brandRow.add(brand, BorderLayout.CENTER);
     fix(brandRow, 38);
 
-    JPanel actions = new JPanel(new GridLayout(1, 2, 6, 0));
-    actions.setOpaque(false);
+    // Trois boutons de même largeur, comme la version Electron : Claude (la fenêtre « Nouvelle discussion », Claude Code
+    // choisi, Terminal reste au choix), le terminal rapide dans le dossier personnel, et une nouvelle sandbox.
+    Ui.Trio actions = new Ui.Trio();
     actions.setBorder(BorderFactory.createEmptyBorder(4, 10, 8, 10));
-    Ui.Btn add = new Ui.Btn("+ Discussion", Ui.Kind.PRIMARY);
-    add.setToolTipText("Nouvelle discussion (Ctrl+Maj+T)");
-    add.addActionListener(e -> openNew("shell", null));
-    Ui.Btn claude = new Ui.Btn("✳ Claude", Ui.Kind.NORMAL);
-    claude.setToolTipText("Nouvelle discussion Claude Code (Ctrl+Maj+N)");
-    claude.addActionListener(e -> openNew("claude", null));
-    actions.add(add);
-    actions.add(claude);
+    actions.add("✳", "Claude", Ui.Kind.PRIMARY, "Nouvelle discussion Claude Code (Ctrl+Maj+N)", () -> openNew("claude", null));
+    actions.add("›_", "Terminal", Ui.Kind.NORMAL, "Terminal dans ton dossier personnel (Ctrl+Maj+Q)", this::quickTerminal);
+    actions.add("⧉", "Sandbox", Ui.Kind.NORMAL, "Nouvelle sandbox sbx", () -> Sbx.newSandbox(this, null));
     fix(actions, 30 + 12);
 
     JPanel row = new JPanel(new BorderLayout(6, 0));
@@ -218,10 +218,6 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       public void changedUpdate(DocumentEvent e) { sidebar.setFilter(search.getText()); }
     });
     icons.setOpaque(false);
-    quickBtn = new Ui.Btn("›_", Ui.Kind.ICON);
-    quickBtn.setFont(Ui.font(13, true));
-    quickBtn.setToolTipText("Terminal rapide dans ton dossier personnel (Ctrl+Maj+Q)");
-    quickBtn.addActionListener(e -> quickTerminal());
     sbxBtn = new Ui.Btn(Ui.SvgIcon.cube());
     sbxBtn.setToolTipText("Sandbox sbx : nouvelle ou existante, préparer le poste, configurer");
     sbxBtn.addActionListener(e -> sbxMenu(sbxBtn));
@@ -274,7 +270,6 @@ final class Younesh extends JFrame implements Sidebar.Actions {
 
   private void fillIcons() {
     icons.removeAll();
-    icons.add(quickBtn);
     icons.add(sbxBtn);
     if (store.settings.ssh) icons.add(sshBtn);
     icons.add(folderBtn);
@@ -421,6 +416,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     Store.Session s = t.session;
     Shells.Shell shell = Shells.find(s.shell != null ? s.shell : store.settings.defaultShell);
     if (shell == null && s.ssh == null) {
+      dropSecretPrefill(s, false);
       error("Aucun shell trouvé sur ce PC.");
       return;
     }
@@ -441,16 +437,21 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     }
     Pty pty;
     try {
-      Map<String, String> env = s.ssh == null && followsCwd(s) ? Shells.announcingEnv(shell) : Map.of();
+      Map<String, String> env = new HashMap<>(s.ssh == null && followsCwd(s) ? Shells.announcingEnv(shell) : Map.of());
+      // Les secrets d'une étape vont dans l'environnement du shell, une seule fois : jamais tapés ni enregistrés.
+      Map<String, String> secrets = secretEnvs.remove(s.id);
+      if (secrets != null) env.putAll(secrets);
+      if (dropSecretPrefill(s, secrets != null)) toast("La commande avec un secret n'a pas été retapée : relance l'étape depuis « Préparer le poste ».");
       pty = Pty.start(line, cwd, s.name, env, (buf, off, len) -> onOutput(t, buf, off, len));
     } catch (IOException | RuntimeException e) {
+      dropSecretPrefill(s, false);
       error(s.ssh != null ? "ssh est introuvable sur ce PC. Installe le « Client OpenSSH » : Paramètres › Système › Fonctionnalités facultatives."
         : "Impossible de lancer " + shell.name() + " :\n" + e.getMessage());
       t.exited = true;
       return;
     }
     String saved = buffers.remove(s.id);
-    if (saved != null) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
+    if (saved != null && keepsBuffer(s)) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
     t.pty = pty;
     if ("sandbox".equals(s.kind) && s.sbx != null) t.showLoading(s.sbx.created ? "Démarrage de la sandbox" : "Création de la sandbox");
     t.widget.setTtyConnector(pty);
@@ -564,8 +565,26 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     }
   }
 
-  private static boolean keepsBuffer(Store.Session s) {
-    return "shell".equals(s.kind) || "ssh".equals(s.kind);
+  // Une commande qui attend des secrets, sans eux dans ce shell (Younesh relancé entre-temps, shell qui n'a pas
+  // démarré…) : oubliée, sinon elle partirait avec des variables vides.
+  static boolean dropSecretPrefill(Store.Session s, boolean withSecrets) {
+    if (s.prefill == null || !s.prefill.secret || withSecrets) return false;
+    s.prefill = null;
+    return true;
+  }
+
+  // Contenu gardé d'une session à l'autre : shells et SSH, sauf les discussions d'aide de Younesh.
+  static boolean keepsBuffer(Store.Session s) {
+    return s != null && ("shell".equals(s.kind) || "ssh".equals(s.kind)) && s.helper == null;
+  }
+
+  // Oublie le contenu des discussions disparues et des discussions d'aide (préparation du poste, installation),
+  // aussi celui qu'une version précédente en avait gardé : une commande avec un secret y était tapée en clair.
+  static void dropUnkept(Map<String, String> buffers, Store store) {
+    buffers.keySet().removeIf(id -> {
+      Store.Session s = store.session(id);
+      return !keepsBuffer(s != null ? s : store.closed.stream().filter(c -> c.id.equals(id)).findFirst().orElse(null));
+    });
   }
 
   private void saveBuffers() {
@@ -573,7 +592,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     for (Term t : terms.values()) {
       if (keepsBuffer(t.session) && (t.running || t.exited)) buffers.put(t.session.id, Buffers.serialize(t.widget.getTerminalTextBuffer()));
     }
-    buffers.keySet().removeIf(id -> store.session(id) == null && store.closed.stream().noneMatch(c -> c.id.equals(id)));
+    dropUnkept(buffers, store);
     Buffers.save(buffers);
   }
 

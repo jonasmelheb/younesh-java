@@ -3,10 +3,17 @@ package com.jonasmelheb.younesh;
 import com.jediterm.core.util.TermSize;
 import com.jediterm.core.Color;
 import com.jediterm.terminal.HyperlinkStyle;
+import com.jediterm.core.typeahead.TerminalTypeAheadManager;
+import com.jediterm.terminal.Terminal;
 import com.jediterm.terminal.TerminalColor;
+import com.jediterm.terminal.TerminalDataStream;
+import com.jediterm.terminal.TerminalStarter;
+import com.jediterm.terminal.TtyBasedArrayDataStream;
+import com.jediterm.terminal.TtyConnector;
 import com.jediterm.terminal.TerminalDisplay;
 import com.jediterm.terminal.TextStyle;
 import com.jediterm.terminal.emulator.ColorPalette;
+import com.jediterm.terminal.emulator.JediEmulator;
 import com.jediterm.terminal.model.JediTerminal;
 import com.jediterm.terminal.model.StyleState;
 import com.jediterm.terminal.model.TerminalTextBuffer;
@@ -23,6 +30,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.text.StyleContext;
 import java.awt.BorderLayout;
@@ -32,6 +40,8 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.net.URI;
@@ -76,18 +86,25 @@ final class Term {
 
       @Override
       protected TerminalPanel createTerminalPanel(SettingsProvider provider, StyleState style, TerminalTextBuffer buffer) {
-        return new TerminalPanel(provider, buffer, style) {
-          // Lissage en gris, comme Windows Terminal : pas de franges colorées sur le texte du terminal.
-          @Override
-          protected void setupAntialiasing(Graphics g) {
-            if (g instanceof Graphics2D g2) g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-          }
-        };
+        return new Panel(provider, buffer, style);
       }
 
       @Override
       protected JediTerminal createTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
         return new LinkTerminal(display, buffer, style);
+      }
+
+      // Comme JediTermWidget.createTerminalStarter, avec l'émulateur qui gère OSC 52 (presse-papiers) : Osc52.
+      @Override
+      protected TerminalStarter createTerminalStarter(JediTerminal terminal, TtyConnector connector) {
+        TerminalTypeAheadManager typeAhead = getTypeAheadManager();
+        return new TerminalStarter(terminal, connector, new TtyBasedArrayDataStream(connector, typeAhead::onTerminalStateChanged),
+          typeAhead, getExecutorServiceManager()) {
+          @Override
+          protected JediEmulator createEmulator(TerminalDataStream stream, Terminal t) {
+            return new Osc52.Emulator(stream, t, Term::copy);
+          }
+        };
       }
     };
     widget.getTerminal().addApplicationTitleListener(t -> inClaude = CLAUDE_TITLE.matcher(t.trim()).matches());
@@ -138,6 +155,17 @@ final class Term {
       items.add(new LinkResultItem(m.start(), m.start() + url.length(), new LinkInfo(() -> open(target))));
     }
     return items.isEmpty() ? null : new LinkResult(items);
+  }
+
+  // OSC 52 : le presse-papiers est rempli sur l'EDT, sans bloquer la lecture du terminal. Rien n'est noté nulle part.
+  static void copy(String text) {
+    SwingUtilities.invokeLater(() -> {
+      try {
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+      } catch (IllegalStateException ignored) {
+        // Presse-papiers occupé par un autre programme (Windows) : la copie est perdue, comme dans un navigateur.
+      }
+    });
   }
 
   private static void open(String url) {
@@ -264,9 +292,12 @@ final class Term {
 
   // Les liens OSC 8 (texte cliquable qui cache l'adresse) : JediTerm ne les souligne qu'au survol et garde leur
   // couleur après le lien. Ici, bleu souligné comme les autres liens, puis retour au style d'avant.
-  private static final class LinkTerminal extends JediTerminal {
+  // Le style d'avant n'est noté qu'en dehors d'un lien : la norme OSC 8 permet d'ouvrir un lien sans fermer le
+  // précédent, et noter alors le style du premier lien le laissait en place pour de bon (même ESC[0m garde le lien
+  // dans JediTerm), si bien que tout le texte restait souligné jusqu'au redémarrage.
+  static final class LinkTerminal extends JediTerminal {
     private final StyleState style;
-    private TextStyle beforeLink;
+    private TextStyle beforeLink;   // non nul tant qu'un lien est ouvert
 
     LinkTerminal(TerminalDisplay display, TerminalTextBuffer buffer, StyleState style) {
       super(display, buffer, style);
@@ -275,6 +306,11 @@ final class Term {
 
     @Override
     public void setLinkUriStarted(String uri) {
+      // Un nouveau lien ferme le précédent : on repart du style d'avant le premier.
+      if (beforeLink != null) {
+        if (style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+        beforeLink = null;
+      }
       TextStyle before = style.getCurrent();
       super.setLinkUriStarted(uri);
       if (style.getCurrent() instanceof HyperlinkStyle link) {
@@ -287,12 +323,23 @@ final class Term {
 
     @Override
     public void setLinkUriFinished() {
-      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) {
-        style.setCurrent(beforeLink);
-        beforeLink = null;
-      } else {
-        super.setLinkUriFinished();
-      }
+      if (beforeLink != null && style.getCurrent() instanceof HyperlinkStyle) style.setCurrent(beforeLink);
+      else super.setLinkUriFinished();
+      beforeLink = null;
+    }
+  }
+
+  // La souris suit la règle de JediTerm et de xterm.js : quand le programme la capture (Claude Code le fait), clics,
+  // glisser et molette lui arrivent, et sa sélection marche (copy on select compris) ; Maj + glisser sélectionne ici.
+  static final class Panel extends TerminalPanel {
+    Panel(SettingsProvider provider, TerminalTextBuffer buffer, StyleState style) {
+      super(provider, buffer, style);
+    }
+
+    // Lissage en gris, comme Windows Terminal : pas de franges colorées sur le texte du terminal.
+    @Override
+    protected void setupAntialiasing(Graphics g) {
+      if (g instanceof Graphics2D g2) g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
     }
   }
 

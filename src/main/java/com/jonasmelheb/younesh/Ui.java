@@ -16,6 +16,8 @@ import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JRootPane;
+import javax.swing.JScrollPane;
+import javax.swing.Scrollable;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -31,9 +33,11 @@ import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.event.MouseAdapter;
@@ -175,6 +179,64 @@ final class Ui {
       }
       g.dispose();
       super.paintComponent(g0);
+    }
+  }
+
+  // Les boutons du haut de la barre latérale (.sidebar-actions) : même largeur, « logo nom ». Dès qu'un nom ne tient
+  // plus dans sa part, tous ne gardent que leur logo ; le nom reste dans la bulle d'aide et le nom accessible.
+  static final class Trio extends JPanel {
+    static final int GAP = 4;
+    private final List<Btn> buttons = new ArrayList<>();
+    private final List<String> logos = new ArrayList<>();
+    private boolean compact;
+
+    Trio() {
+      super(new GridLayout(1, 0, GAP, 0));
+      setOpaque(false);
+    }
+
+    Btn add(String logo, String name, Kind kind, String tip, Runnable run) {
+      Btn b = new Btn(logo + " " + name, kind);
+      // Peu de marge sur les côtés, comme padding: 6px 2px : les noms tiennent dans une barre de largeur normale.
+      b.setBorder(BorderFactory.createEmptyBorder(6, 2, 6, 2));
+      b.setToolTipText(tip);
+      b.getAccessibleContext().setAccessibleName(name);
+      b.putClientProperty("younesh.full", logo + " " + name);
+      b.addActionListener(e -> run.run());
+      buttons.add(b);
+      logos.add(logo);
+      add(b);
+      return b;
+    }
+
+    boolean compact() {
+      return compact;
+    }
+
+    // Logos seuls quand l'un des noms complets dépasse la part de chaque bouton.
+    static boolean compact(int width, int count, int[] needed) {
+      if (count == 0) return false;
+      int cell = (width - GAP * (count - 1)) / count;
+      for (int n : needed) if (n > cell) return true;
+      return false;
+    }
+
+    @Override
+    public void doLayout() {
+      Insets in = getInsets();
+      int[] needed = new int[buttons.size()];
+      for (int i = 0; i < needed.length; i++) {
+        Btn b = buttons.get(i);
+        Insets bi = b.getInsets();
+        needed[i] = b.getFontMetrics(b.getFont()).stringWidth((String) b.getClientProperty("younesh.full")) + bi.left + bi.right;
+      }
+      compact = compact(getWidth() - in.left - in.right, buttons.size(), needed);
+      for (int i = 0; i < needed.length; i++) {
+        Btn b = buttons.get(i);
+        String text = compact ? logos.get(i) : (String) b.getClientProperty("younesh.full");
+        if (!text.equals(b.getText())) b.setText(text);
+      }
+      super.doLayout();
     }
   }
 
@@ -422,7 +484,10 @@ final class Ui {
   // ---------- Fenêtres (le #modal de la version Electron) ----------
 
   static final class Modal extends JDialog {
-    private final JPanel body = new JPanel();
+    // Marge gardée en haut et en bas de l'écran utile, comme max-height: calc(100vh - 32px) dans styles.css.
+    static final int MARGIN = 16;
+    private final JPanel body = new Body();
+    private final JScrollPane scroll = new JScrollPane(body);
     private final JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
     private final JPanel extra = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
     private boolean ok;
@@ -458,7 +523,13 @@ final class Ui {
       card.add(heading, BorderLayout.NORTH);
       body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
       body.setOpaque(false);
-      card.add(body, BorderLayout.CENTER);
+      // Une fenêtre plus haute que l'écran défile au milieu : le titre et les boutons restent visibles.
+      scroll.setBorder(BorderFactory.createEmptyBorder());
+      scroll.setOpaque(false);
+      scroll.getViewport().setOpaque(false);
+      scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+      scroll.getVerticalScrollBar().setUnitIncrement(16);
+      card.add(scroll, BorderLayout.CENTER);
       actions.setOpaque(false);
       // Sans bouton principal (submit null), un seul bouton « Fermer ».
       Btn cancel = new Btn(submit == null ? "Fermer" : "Annuler", submit == null ? Kind.PRIMARY : Kind.NORMAL);
@@ -534,16 +605,49 @@ final class Ui {
       return body;
     }
 
-    // Après un changement du contenu : nouvelle hauteur, même largeur.
+    // Après un changement du contenu : nouvelle hauteur, même largeur, jamais plus haute que l'écran utile.
     void refit() {
       pack();
-      setSize(width, getHeight());
+      Rectangle area = workArea(this);
+      setSize(width, fitHeight(getHeight(), area.height));
+      if (isShowing()) setLocation(getX(), fitY(getY(), getHeight(), area));
+    }
+
+    // La hauteur voulue, bornée à l'écran utile moins une marge en haut et en bas.
+    static int fitHeight(int wanted, int available) {
+      return Math.max(1, Math.min(wanted, available - 2 * MARGIN));
+    }
+
+    // Le haut de la fenêtre, ramené dans l'écran utile : ni le titre ni les boutons ne sortent de l'écran.
+    static int fitY(int y, int height, Rectangle area) {
+      return Math.max(area.y + MARGIN, Math.min(y, area.y + area.height - MARGIN - height));
+    }
+
+    // L'écran de la fenêtre principale sans la barre des tâches.
+    static Rectangle workArea(java.awt.Window w) {
+      java.awt.Window ref = w.getOwner() != null ? w.getOwner() : w;
+      GraphicsConfiguration gc = ref.getGraphicsConfiguration();
+      if (gc == null) return GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+      Rectangle b = gc.getBounds();
+      Insets in = Toolkit.getDefaultToolkit().getScreenInsets(gc);
+      return new Rectangle(b.x + in.left, b.y + in.top, b.width - in.left - in.right, b.height - in.top - in.bottom);
     }
 
     boolean open(JFrame owner) {
       setSize(new Dimension(width, 10));
       refit();
-      setLocation(owner.getX() + (owner.getWidth() - width) / 2, owner.getY() + Math.max(40, (owner.getHeight() - getHeight()) / 2));
+      setLocation(owner.getX() + (owner.getWidth() - width) / 2,
+        fitY(owner.getY() + Math.max(40, (owner.getHeight() - getHeight()) / 2), getHeight(), workArea(this)));
+      // Un champ atteint au clavier (Tab) est ramené dans la partie visible.
+      java.beans.PropertyChangeListener follow = e -> {
+        if (e.getNewValue() instanceof JComponent c && SwingUtilities.isDescendingFrom(c, body)) {
+          Rectangle r = SwingUtilities.convertRectangle(c.getParent(), c.getBounds(), body);
+          r.grow(0, 12);
+          body.scrollRectToVisible(r);
+        }
+      };
+      java.awt.KeyboardFocusManager focus = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager();
+      focus.addPropertyChangeListener("focusOwner", follow);
       Component glass = owner.getGlassPane();
       boolean veiled = glass.isVisible();   // une fenêtre ouverte par-dessus une autre garde son voile
       glass.setVisible(true);
@@ -552,8 +656,37 @@ final class Ui {
         if (first != null) first.requestFocusInWindow();
       });
       setVisible(true);
+      focus.removePropertyChangeListener("focusOwner", follow);
       glass.setVisible(veiled);
       return ok;
+    }
+
+    // Le contenu suit la largeur de la fenêtre (pas de défilement horizontal) et ne défile qu'en hauteur.
+    private static final class Body extends JPanel implements Scrollable {
+      @Override
+      public Dimension getPreferredScrollableViewportSize() {
+        return getPreferredSize();
+      }
+
+      @Override
+      public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) {
+        return 16;
+      }
+
+      @Override
+      public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) {
+        return Math.max(16, visible.height - 32);
+      }
+
+      @Override
+      public boolean getScrollableTracksViewportWidth() {
+        return true;
+      }
+
+      @Override
+      public boolean getScrollableTracksViewportHeight() {
+        return false;
+      }
     }
 
     private static Component firstInput(Component c) {

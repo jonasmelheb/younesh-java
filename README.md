@@ -13,29 +13,34 @@ Version Java de [Younesh](https://github.com/jonasmelheb/younesh), avec la même
 
 Vérifier la version de Java : `java -version` (17 ou plus).
 
-Si l'affichage d'un terminal est bizarre, lance Younesh avec la variable `YOUNESH_PTY_LOG=1` : ce que reçoit chaque terminal est copié dans `%APPDATA%\younesh-java\pty-<nom>.log`.
+Si l'affichage d'un terminal est bizarre, lance Younesh avec la variable `YOUNESH_PTY_LOG=1` : ce que reçoit chaque terminal est copié dans `%APPDATA%\younesh-java\pty-<nom>.log`. Les collages envoyés au programme sont notés dans `pty-<nom>.collages.log`, sans le texte collé : une ligne par envoi, par exemple `[début] 11 caractères [fin]`.
 
 Younesh se met ensuite à jour tout seul : il télécharge la nouvelle version et remplace son `.jar` à la fermeture (case à décocher dans les Réglages). S'il n'y arrive pas, il signale la nouvelle version.
 
 ## Ce qu'il y a dedans
 
 - **Discussions dans la barre latérale**, rangées en **dossiers colorés** (palette ou couleur personnalisée), repliables, avec glisser-déposer pour déplacer et réordonner. Un dossier coloré teinte en pâle tout ce qu'il contient.
-- **Terminal rapide** : le bouton ›_ ouvre tout de suite un terminal dans le dossier personnel avec le shell par défaut.
+- **Trois boutons en haut de la barre latérale**, de même largeur : « ✳ Claude », « ›_ Terminal » et « ⧉ Sandbox ». Quand la barre est étroite, ils ne gardent que leur logo, et le nom passe dans la bulle d'aide.
+- **Terminal rapide** : le bouton ›_ Terminal ouvre tout de suite un terminal dans le dossier personnel avec le shell par défaut (Ctrl+Maj+Q).
 - ▶ sur un dossier lance toutes ses discussions ; « Tout arrêter » les arrête.
 - **Shells détectés** : PowerShell 7, Windows PowerShell, Invite de commandes, Git Bash, WSL (zsh/bash sur macOS). Vrai pseudo-terminal (ConPTY sous Windows) grâce à pty4j.
-- **Sessions Claude Code** : le bouton ✳ Claude lance `claude` dans le répertoire choisi ; la conversation reprend au prochain lancement.
+- **Sessions Claude Code** : le bouton ✳ Claude ouvre la fenêtre « Nouvelle discussion » avec Claude Code présélectionné (Terminal reste au choix) et lance `claude` dans le répertoire choisi ; la conversation reprend au prochain lancement.
 - **Claude attend** : la discussion passe en orange quand Claude se tait après avoir répondu (et sur la cloche du terminal). La notification Windows s'active dans les Réglages.
 - `/rename` dans Claude Code renomme la discussion.
-- **Sandbox sbx** (bouton ⧉) : créer une sandbox pour un projet en cochant ce qu'il faut y installer, ou **ouvrir une sandbox existante** (liste tirée de `sbx ls`, même celles créées dans un autre terminal). Clic droit sur une sandbox : rouvrir Claude, installer, supprimer. Comme la version Electron, la configuration est en trois couches (`cli`, `setup`, `installs`), reste sur le PC et s'importe ou s'exporte en JSON (⧉ → Configurer sbx). Variables : `{projet}`, `{dossier}`, `{script}`, et `{secret:NOM}`, demandé au lancement et jamais enregistré.
+- **Sandbox sbx** : le bouton ⧉ Sandbox crée une sandbox pour un projet en cochant ce qu'il faut y installer ; le bouton cube, à côté de la recherche, sert aussi à **ouvrir une sandbox existante** (liste tirée de `sbx ls`, même celles créées dans un autre terminal), préparer le poste et configurer sbx. Clic droit sur une sandbox : rouvrir Claude, installer, supprimer. Comme la version Electron, la configuration est en trois couches (`cli`, `setup`, `installs`) ; sous Windows, « Préparer le poste » commence par les trois étapes sans lesquelles sbx ne marche pas (plateforme d'hyperviseur, winget, sbx), chacune ouverte dans un PowerShell administrateur après la confirmation de Windows. La configuration reste sur le PC et s'importe ou s'exporte en JSON (bouton cube → Configurer sbx). Variables : `{projet}`, `{dossier}`, `{script}`, et `{secret:NOM}`, demandé au lancement et jamais enregistré : Younesh le donne au shell comme variable d'environnement, la commande tapée ne contient que son nom (`$env:NOM`, `"%NOM%"` ou `"$NOM"`), la variable est effacée après la commande (en PowerShell même après Ctrl+C), le shell d'aide repart à neuf avant l'étape suivante, et la discussion « Préparation du poste (sbx) » n'est pas gardée d'une session à l'autre. Un secret placé dans un texte entre apostrophes ('…'), où le shell ne remplacerait pas la variable, est refusé avec un message.
 - **SSH et tunnels** (à activer dans les Réglages), comme la version Electron : le bouton serveur ajoute des connexions SSH dans la barre latérale ou les importe depuis `~/.ssh/config`. Younesh lance le client OpenSSH livré avec Windows : clés, agent SSH et `known_hosts` marchent comme d'habitude. Les **tunnels** (local `-L`, distant `-R`, proxy SOCKS `-D`) tournent en arrière-plan, chacun avec son interrupteur. Quand ssh demande un mot de passe, une phrase de passe ou de confirmer un nouveau serveur, Younesh pose la question dans une petite fenêtre. Un tunnel qui coupe se relance tout seul, et un tunnel peut s'ouvrir au démarrage. Aucun mot de passe n'est enregistré.
-- **Liens** : les adresses web dans le terminal sont en bleu souligné ; un clic les ouvre dans le navigateur.
+- **Liens** : les adresses web dans le terminal, et les liens OSC 8 (texte qui cache une adresse, comme en écrit Claude Code), sont en bleu souligné ; un clic les ouvre directement dans le navigateur, sans fenêtre de confirmation. Le texte qui suit un lien OSC 8 n'est plus souligné.
+- **Sélection dans Claude** : Claude Code reçoit les clics, le glisser et la molette ; sa propre sélection marche, copy on select compris, et Ctrl+C sur sa sélection copie. Maj + glisser sélectionne côté terminal, puis Ctrl+C copie ; sans sélection, Ctrl+C interrompt.
+- **Presse-papiers rempli par un programme** (OSC 52, ce que fait Claude Code, aussi dans une sandbox ou par SSH) : le texte va dans le presse-papiers de Windows. Younesh ne renvoie jamais le presse-papiers à un programme qui le demande, et `YOUNESH_PTY_LOG` ne note pas ce qui est copié.
 - **Branche git** sous le nom de chaque discussion, lue directement dans `.git`. Le chemin est dans la barre du haut.
 - **Palette rapide** (Ctrl+Shift+P), recherche dans la barre latérale (sans accents).
 - **Thèmes** Sombre, Minuit, Graphite, Clair ; police, taille, historique, shell et répertoire par défaut.
 - Points d'état : vert = en cours, bleu = nouvelle sortie, rouge = terminé, gris = pas démarré.
+- **Contenu des terminaux retrouvé** au redémarrage (shells et SSH, à décocher dans les Réglages).
+- **Fenêtres** : une fenêtre plus haute que l'écran défile au milieu ; le titre et les boutons restent visibles.
 - Tout est enregistré dans `%APPDATA%\younesh-java\younesh.json` (`~/.younesh-java` ailleurs).
 
-Pas encore porté depuis la version Electron : côte à côte, restauration du contenu, import/export, effet Mica.
+Pas encore porté depuis la version Electron : côte à côte, recherche dans le terminal (Ctrl+Maj+F), import/export, thème automatique et style du curseur, taille du texte au clavier, fichier déposé dans le terminal, notifications OSC 9/777/99, effet Mica.
 
 ## Raccourcis
 

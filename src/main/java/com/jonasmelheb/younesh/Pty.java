@@ -22,12 +22,14 @@ public final class Pty extends ProcessTtyConnector {
   private final String name;
   private final Listener listener;
   private char[] replay;   // texte de la session précédente, affiché avant la sortie du processus
+  private final java.nio.file.Path pasteLog;   // YOUNESH_PTY_LOG : les collages envoyés au programme, sans leur contenu
 
   private Pty(PtyProcess process, String name, Listener listener) {
     super(process, StandardCharsets.UTF_8, null);
     this.process = process;
     this.name = name;
     this.listener = listener;
+    this.pasteLog = logFile(name, ".collages.log");
   }
 
   public static Pty start(List<String> command, String cwd, String name, Map<String, String> extraEnv, Listener listener) throws IOException {
@@ -188,16 +190,23 @@ public final class Pty extends ProcessTtyConnector {
     replay = text.toCharArray();
   }
 
-  private static Listener log(String name, Listener listener) {
+  private static java.nio.file.Path logFile(String name, String suffix) {
     String env = System.getenv("YOUNESH_PTY_LOG");
-    if (env == null || env.isBlank()) return listener;
-    java.nio.file.Path file = Store.dir().resolve("pty-" + name.replaceAll("[^\\w.-]+", "_") + ".log");
+    if (env == null || env.isBlank()) return null;
+    return Store.dir().resolve("pty-" + name.replaceAll("[^\\w.-]+", "_") + suffix);
+  }
+
+  private static Listener log(String name, Listener listener) {
+    java.nio.file.Path file = logFile(name, ".log");
+    if (file == null) return listener;
     long[] written = {0};
+    Osc52.LogFilter clipboard = new Osc52.LogFilter();   // ce qui est copié par OSC 52 n'entre pas dans le journal
     return (buf, off, len) -> {
+      String text = clipboard.apply(new String(buf, off, len));
       if (written[0] < 256 * 1024) {
         try {
           java.nio.file.Files.createDirectories(file.getParent());
-          java.nio.file.Files.writeString(file, new String(buf, off, len), StandardCharsets.UTF_8,
+          java.nio.file.Files.writeString(file, text, StandardCharsets.UTF_8,
             java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
           written[0] += len;
         } catch (IOException ignored) {
@@ -205,6 +214,46 @@ public final class Pty extends ProcessTtyConnector {
       }
       listener.onOutput(buf, off, len);
     };
+  }
+
+  // Ce qu'on envoie au programme n'est pas copié (on y tape aussi des mots de passe), sauf les marqueurs de collage
+  // (ESC[200~ au début, ESC[201~ à la fin) : sans le second, Claude attend la fin du collage et n'écrit plus rien.
+  @Override
+  public void write(byte[] bytes) throws IOException {
+    super.write(bytes);
+    java.nio.file.Path file = pasteLog;
+    if (file == null) return;
+    String marks = pasteMarks(new String(bytes, StandardCharsets.UTF_8));
+    if (marks == null) return;
+    try {
+      java.nio.file.Files.createDirectories(file.getParent());
+      java.nio.file.Files.writeString(file, java.time.LocalDateTime.now() + " " + marks + "\n", StandardCharsets.UTF_8,
+        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+    } catch (IOException ignored) {
+    }
+  }
+
+  static final String PASTE_START = "\u001b[200~", PASTE_END = "\u001b[201~";
+
+  // « [début] 11 caractères [fin] » : les marqueurs dans l'ordre, le texte remplacé par sa longueur. Rien sans marqueur.
+  static String pasteMarks(String input) {
+    if (!input.contains(PASTE_START) && !input.contains(PASTE_END)) return null;
+    StringBuilder out = new StringBuilder();
+    int i = 0, text = 0;
+    while (i < input.length()) {
+      String mark = input.startsWith(PASTE_START, i) ? "[début]" : input.startsWith(PASTE_END, i) ? "[fin]" : null;
+      if (mark == null) {
+        text++;
+        i++;
+        continue;
+      }
+      if (text > 0) out.append(text).append(text == 1 ? " caractère " : " caractères ");
+      text = 0;
+      out.append(mark).append(' ');
+      i += PASTE_START.length();
+    }
+    if (text > 0) out.append(text).append(text == 1 ? " caractère" : " caractères");
+    return out.toString().trim();
   }
 
   @Override

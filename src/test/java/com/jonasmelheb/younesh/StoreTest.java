@@ -183,4 +183,18 @@ class StoreTest {
     Files.writeString(Store.dir().resolve("buffers.json"), "[1, 2]");
     assertEquals(Map.of(), Buffers.load());
   }
+
+  // Younesh quitté juste après « Lancer » : la commande qui attendait ses secrets n'est pas retapée au relancement.
+  @Test
+  void secretPrefillDoesNotSurviveARestart() throws IOException {
+    writeStore("""
+      {"sessions": [
+        {"id": "a", "name": "Préparation du poste (sbx)", "helper": "Préparation du poste (sbx)",
+         "prefill": {"text": "try { sbx login $env:T } finally { Remove-Item Env:T }", "enter": true, "secret": true}},
+        {"id": "b", "name": "Commandes sbx", "helper": "Commandes sbx", "prefill": {"text": "sbx rm demo", "enter": false}}
+      ]}""");
+    Store s = Store.load();
+    assertNull(s.session("a").prefill);
+    assertEquals("sbx rm demo", s.session("b").prefill.text);
+  }
 }

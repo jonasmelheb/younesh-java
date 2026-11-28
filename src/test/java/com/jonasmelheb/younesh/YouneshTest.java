@@ -48,4 +48,53 @@ class YouneshTest {
     assertEquals("", Younesh.basename(null));
     assertEquals("", Younesh.basename("  "));
   }
+
+  @Test
+  void keepsBufferSkipsHelperTabs() {
+    Store.Session shell = new Store.Session();
+    Store.Session helper = new Store.Session();
+    helper.helper = "Préparation du poste (sbx)";
+    Store.Session claude = new Store.Session();
+    claude.kind = "claude";
+    assertTrue(Younesh.keepsBuffer(shell));
+    assertFalse(Younesh.keepsBuffer(helper));
+    assertFalse(Younesh.keepsBuffer(claude));
+    assertFalse(Younesh.keepsBuffer(null));
+  }
+
+  @Test
+  void dropUnkeptForgetsHelperBuffersEvenFromAnOlderVersion() {
+    Store store = new Store();
+    Store.Session shell = new Store.Session();
+    Store.Session helper = new Store.Session();
+    helper.helper = "Préparation du poste (sbx)";
+    Store.Session closedHelper = new Store.Session();
+    closedHelper.helper = "Installation · demo";
+    Store.Session closedShell = new Store.Session();
+    store.sessions.add(shell);
+    store.sessions.add(helper);
+    store.closed.add(closedHelper);
+    store.closed.add(closedShell);
+    java.util.Map<String, String> buffers = new java.util.HashMap<>(java.util.Map.of(
+      shell.id, "ls", helper.id, "sbx secret … --value jeton-en-clair", closedHelper.id, "jeton-en-clair",
+      closedShell.id, "pwd", "disparue", "vieux"));
+    Younesh.dropUnkept(buffers, store);
+    assertEquals(java.util.Map.of(shell.id, "ls", closedShell.id, "pwd"), buffers);
+  }
+
+  // Une commande qui attend des secrets n'est jamais tapée dans un shell lancé sans eux (variables vides).
+  @Test
+  void secretPrefillIsDroppedWithoutItsSecrets() {
+    Store.Session s = new Store.Session();
+    s.prefill = new Store.Prefill("sbx login --token $env:T", true);
+    s.prefill.secret = true;
+    assertFalse(Younesh.dropSecretPrefill(s, true));
+    assertTrue(s.prefill != null);
+    assertTrue(Younesh.dropSecretPrefill(s, false));
+    assertNull(s.prefill);
+
+    s.prefill = new Store.Prefill("sbx version", true);
+    assertFalse(Younesh.dropSecretPrefill(s, false));
+    assertEquals("sbx version", s.prefill.text);
+  }
 }
