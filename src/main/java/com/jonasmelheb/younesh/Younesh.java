@@ -59,6 +59,8 @@ import java.util.regex.Pattern;
 final class Younesh extends JFrame implements Sidebar.Actions {
   final Store store = Store.load();
   private final Map<String, String> buffers = store.settings.restore ? Buffers.load() : new HashMap<>();
+  // id -> { NOM: valeur } pour le prochain lancement du shell, en mémoire seulement.
+  final Map<String, Map<String, String>> secretEnvs = new HashMap<>();
   private final Map<String, Term> terms = new HashMap<>();
   private final Map<String, String> branches = new HashMap<>();
   private Theme theme = Theme.of(store.settings.theme);
@@ -441,7 +443,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     }
     Pty pty;
     try {
-      Map<String, String> env = s.ssh == null && followsCwd(s) ? Shells.announcingEnv(shell) : Map.of();
+      Map<String, String> env = new HashMap<>(s.ssh == null && followsCwd(s) ? Shells.announcingEnv(shell) : Map.of());
+      // Les secrets d'une étape vont dans l'environnement du shell, une seule fois : jamais tapés ni enregistrés.
+      Map<String, String> secrets = secretEnvs.remove(s.id);
+      if (secrets != null) env.putAll(secrets);
       pty = Pty.start(line, cwd, s.name, env, (buf, off, len) -> onOutput(t, buf, off, len));
     } catch (IOException | RuntimeException e) {
       error(s.ssh != null ? "ssh est introuvable sur ce PC. Installe le « Client OpenSSH » : Paramètres › Système › Fonctionnalités facultatives."
@@ -450,7 +455,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       return;
     }
     String saved = buffers.remove(s.id);
-    if (saved != null) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
+    if (saved != null && keepsBuffer(s)) pty.replay(saved + "\r\n\u001b[2m──── session précédente ────\u001b[0m\r\n");
     t.pty = pty;
     if ("sandbox".equals(s.kind) && s.sbx != null) t.showLoading(s.sbx.created ? "Démarrage de la sandbox" : "Création de la sandbox");
     t.widget.setTtyConnector(pty);
@@ -564,8 +569,18 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     }
   }
 
-  private static boolean keepsBuffer(Store.Session s) {
-    return "shell".equals(s.kind) || "ssh".equals(s.kind);
+  // Contenu gardé d'une session à l'autre : shells et SSH, sauf les discussions d'aide de Younesh.
+  static boolean keepsBuffer(Store.Session s) {
+    return s != null && ("shell".equals(s.kind) || "ssh".equals(s.kind)) && s.helper == null;
+  }
+
+  // Oublie le contenu des discussions disparues et des discussions d'aide (préparation du poste, installation),
+  // aussi celui qu'une version précédente en avait gardé : une commande avec un secret y était tapée en clair.
+  static void dropUnkept(Map<String, String> buffers, Store store) {
+    buffers.keySet().removeIf(id -> {
+      Store.Session s = store.session(id);
+      return !keepsBuffer(s != null ? s : store.closed.stream().filter(c -> c.id.equals(id)).findFirst().orElse(null));
+    });
   }
 
   private void saveBuffers() {
@@ -573,7 +588,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     for (Term t : terms.values()) {
       if (keepsBuffer(t.session) && (t.running || t.exited)) buffers.put(t.session.id, Buffers.serialize(t.widget.getTerminalTextBuffer()));
     }
-    buffers.keySet().removeIf(id -> store.session(id) == null && store.closed.stream().noneMatch(c -> c.id.equals(id)));
+    dropUnkept(buffers, store);
     Buffers.save(buffers);
   }
 
