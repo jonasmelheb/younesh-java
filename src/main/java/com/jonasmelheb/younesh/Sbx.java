@@ -55,6 +55,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -885,17 +887,11 @@ final class Sbx {
         }));
         return;
       }
-      String problem = secretProblem(step.cmd, helperShell(app, "Préparation du poste (sbx)"));
-      if (problem != null) {
-        app.error(problem);
-        return;
-      }
-      Map<String, String> secrets = askSecrets(app, step.cmd);
-      if (secrets == null) return;
-      markDone.run();
-      // Après une installation en administrateur, un shell neuf relit le Path : sbx y est trouvé.
-      helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, step.cmd, true, secrets, pathChanged);
-      pathChanged = false;
+      runSetupStep(step, helperShell(app, "Préparation du poste (sbx)"), app::error, cmd -> askSecrets(app, cmd), secrets -> {
+        // Après une installation en administrateur, un shell neuf relit le Path : sbx y est trouvé.
+        helper(app, "Préparation du poste (sbx)", System.getProperty("user.home"), null, step.cmd, true, secrets, pathChanged);
+        pathChanged = false;
+      }, app::toast, markDone);
     });
     JPanel side = new JPanel(new BorderLayout());
     side.setOpaque(false);
@@ -905,6 +901,28 @@ final class Sbx {
     r.add(side, BorderLayout.EAST);
     r.setMaximumSize(new Dimension(Integer.MAX_VALUE, r.getPreferredSize().height));
     return r;
+  }
+
+  // Lance une étape de « Préparer le poste » (runSetupStep d'Electron) et rend true si elle est partie. Le secret entre
+  // apostrophes est refusé avant d'être demandé (refuse) ; une erreur du lancement s'affiche (report). L'étape n'est
+  // cochée qu'une fois lancée.
+  static boolean runSetupStep(Step step, Shells.Shell shell, Consumer<String> refuse, Function<String, Map<String, String>> ask,
+                              Consumer<Map<String, String>> launch, Consumer<String> report, Runnable markDone) {
+    String problem = secretProblem(step.cmd, shell);
+    if (problem != null) {
+      refuse.accept(problem);
+      return false;
+    }
+    Map<String, String> secrets = ask.apply(step.cmd);
+    if (secrets == null) return false;
+    try {
+      launch.accept(secrets);
+    } catch (RuntimeException e) {
+      report.accept("Étape « " + step.label + " » : " + e.getMessage());
+      return false;
+    }
+    markDone.run();
+    return true;
   }
 
   // Le shell de la discussion d'aide : le sien si elle existe, sinon le shell par défaut.
@@ -949,15 +967,30 @@ final class Sbx {
   // avec « $env:NOM » au lieu de la valeur. Seul '{secret:NOM}', apostrophes collées au secret, reste accepté : elles
   // sont retirées. Rend le message à afficher, ou null.
   static String secretProblem(String cmd, Shells.Shell shell) {
-    String family = family(shell);
-    char[] ctx = quotes(cmd, family);
-    Matcher m = SECRET.matcher(cmd);
-    while (m.find()) {
-      if (ctx[m.start()] == '\'' && !wrapped(cmd, ctx, m.start(), m.end())) {
-        return "Dans cette commande, {secret:" + m.group(1) + "} est dans un texte entre apostrophes ('…') : le shell n'y remplace pas "
+    String name = quotedSecret(cmd, family(shell));
+    if (name != null) {
+        return "Dans cette commande, {secret:" + name + "} est dans un texte entre apostrophes ('…') : le shell n'y remplace pas "
           + "les variables, et le secret ne serait pas transmis.\n\nMets ce texte entre guillemets (\"…\") dans la configuration "
           + "(Configurer sbx), puis relance l'étape.";
-      }
+    }
+    return null;
+  }
+
+  // Le premier {secret:NOM} pris dans un texte entre apostrophes, lu avec les échappements de ce shell, ou null.
+  private static String quotedSecret(String cmd, String family) {
+    char[] ctx = quotes(cmd, family);
+    Matcher m = SECRET.matcher(cmd);
+    while (m.find()) if (ctx[m.start()] == '\'' && !wrapped(cmd, ctx, m.start(), m.end())) return m.group(1);
+    return null;
+  }
+
+  // Sans shell connu (configuration enregistrée ou importée) : refusé dès qu'une des trois lectures des échappements
+  // (\ pour bash, ` pour PowerShell, ^ pour cmd) voit le secret entre apostrophes. Rend le message, ou null.
+  static String secretProblem(String cmd) {
+    for (String family : List.of("posix", "powershell", "cmd")) {
+      String name = quotedSecret(cmd, family);
+      if (name != null) return "{secret:" + name + "} est entre apostrophes ('…') : le shell ne le remplacerait pas par le secret. "
+        + "Mets-le entre guillemets (\"…\"), ou seul.";
     }
     return null;
   }
@@ -1048,6 +1081,8 @@ final class Sbx {
         JsonObject x = it.isJsonObject() ? it.getAsJsonObject() : new JsonObject();
         if (string(x.get("id")).isEmpty() || string(x.get("label")).isEmpty() || !(x.get(lf[1]) != null && x.get(lf[1]).isJsonPrimitive()))
           return "Chaque élément de « " + lf[0] + " » doit avoir id, label et " + lf[1] + ".";
+        String secret = "setup".equals(lf[0]) && x.get("cmd").getAsJsonPrimitive().isString() ? secretProblem(x.get("cmd").getAsString()) : null;
+        if (secret != null) return "Étape « " + string(x.get("label")) + " » : " + secret;
       }
     }
     return null;

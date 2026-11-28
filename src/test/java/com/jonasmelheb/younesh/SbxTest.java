@@ -16,6 +16,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -307,6 +308,85 @@ class SbxTest {
     assertNull(Sbx.secretProblem("echo it\\'s {secret:T}", BASH));
     assertNull(Sbx.secretProblem("echo it`'s {secret:T}", PWSH));
     assertNull(Sbx.secretProblem("sbx login", BASH));
+  }
+
+  // \\ (bash) et ` (PowerShell) échappent aussi hors guillemets, jamais entre apostrophes.
+  @Test
+  void escapesCountOutsideQuotesTooNeverInsideApostrophes() {
+    // bash : 'it'\\''s …' reste un seul texte entre apostrophes, le secret n'y serait pas remplacé.
+    String bash = "echo 'it'\\''s {secret:T}'";
+    assertNotNull(Sbx.secretProblem(bash, BASH));
+    assertNotNull(Sbx.secretProblem(bash));
+    assertThrows(IllegalArgumentException.class, () -> Sbx.secretCommand(bash, BASH));
+    // PowerShell : `' est une apostrophe écrite, '{secret:T}' est le secret seul entre apostrophes, retirées.
+    String pwsh = "echo `' '{secret:T}'";
+    assertNull(Sbx.secretProblem(pwsh, PWSH));
+    assertNull(Sbx.secretProblem(pwsh));
+    assertEquals("try { echo `' $env:T } finally { Remove-Item Env:T -ErrorAction SilentlyContinue }", Sbx.secretCommand(pwsh, PWSH));
+    // Hors guillemets, \\" et `" ne commencent pas un texte entre guillemets.
+    assertEquals("echo \\\" \"$T\"; unset T", Sbx.secretCommand("echo \\\" {secret:T}", BASH));
+    assertEquals("try { echo `\" $env:T } finally { Remove-Item Env:T -ErrorAction SilentlyContinue }", Sbx.secretCommand("echo `\" {secret:T}", PWSH));
+    // Entre apostrophes, \\ n'échappe rien en bash : 'a\\' ferme bien le texte, le secret qui suit est seul.
+    assertEquals("echo 'a\\' \"$T\"; unset T", Sbx.secretCommand("echo 'a\\' {secret:T}", BASH));
+  }
+
+  // Sans shell connu (configuration), refusé dès qu'une des trois lectures voit des apostrophes.
+  @Test
+  void configWithASecretBetweenApostrophesIsRefused() {
+    String bash = "echo 'it'\\''s {secret:T}'";
+    // Lu comme cmd (^ seulement), le secret paraît seul : c'est la lecture bash qui le refuse.
+    assertNull(Sbx.secretProblem(bash, CMD));
+    assertTrue(Sbx.secretProblem(bash).contains("{secret:T} est entre apostrophes"));
+    String json = "{\"cli\": {\"create\": \"c\", \"open\": \"o\", \"exec\": \"x {script}\", \"remove\": \"r\"},"
+      + " \"setup\": [{\"id\": \"s\", \"label\": \"S\", \"cmd\": " + new Gson().toJson(bash) + "}], \"installs\": []}";
+    String problem = Sbx.problem(JsonParser.parseString(json));
+    assertTrue(problem != null && problem.startsWith("Étape « S » : {secret:T} est entre apostrophes"), problem);
+    assertNull(Sbx.problem(JsonParser.parseString(json.replace(new Gson().toJson(bash), "\"sbx login --token {secret:T}\""))));
+  }
+
+  private static Sbx.Step step(String cmd) {
+    Sbx.Step st = new Sbx.Step();
+    st.id = "gl";
+    st.label = "Jeton";
+    st.cmd = cmd;
+    return st;
+  }
+
+  // runSetupStep avec des faux : ce qui est demandé, lancé, coché et affiché.
+  @Test
+  void setupStepRefusedBeforeAskingTheSecretAndNotChecked() {
+    List<String> seen = new java.util.ArrayList<>();
+    boolean ran = Sbx.runSetupStep(step("echo 'it'\\''s {secret:T}'"), BASH, p -> seen.add("refus"), c -> {
+      seen.add("demande");
+      return Map.of("T", "jeton");
+    }, x -> seen.add("lancé"), m -> seen.add("toast"), () -> seen.add("coché"));
+    assertFalse(ran);
+    assertEquals(List.of("refus"), seen);
+  }
+
+  @Test
+  void setupStepLaunchErrorIsShownAndStepNotChecked() {
+    List<String> seen = new java.util.ArrayList<>();
+    boolean ran = Sbx.runSetupStep(step("sbx login --token {secret:T}"), PWSH, p -> seen.add("refus"), c -> Map.of("T", "jeton"),
+      x -> {
+        throw new IllegalStateException("shell introuvable");
+      }, seen::add, () -> seen.add("coché"));
+    assertFalse(ran);
+    assertEquals(List.of("Étape « Jeton » : shell introuvable"), seen);
+  }
+
+  @Test
+  void setupStepCheckedOnceLaunchedAndNothingIfCancelled() {
+    List<String> seen = new java.util.ArrayList<>();
+    List<Map<String, String>> launched = new java.util.ArrayList<>();
+    assertTrue(Sbx.runSetupStep(step("sbx login --token {secret:T}"), PWSH, seen::add, c -> Map.of("T", "jeton"),
+      launched::add, seen::add, () -> seen.add("coché")));
+    assertEquals(List.of("coché"), seen);
+    assertEquals(List.of(Map.of("T", "jeton")), launched);
+    seen.clear();
+    assertFalse(Sbx.runSetupStep(step("sbx login --token {secret:T}"), PWSH, seen::add, c -> null,
+      x -> seen.add("lancé"), seen::add, () -> seen.add("coché")));
+    assertEquals(List.of(), seen);
   }
 
   // Ctrl+C pendant la commande : en PowerShell, finally efface quand même la variable.
