@@ -178,6 +178,64 @@ final class Ui {
     }
   }
 
+  // Les boutons du haut de la barre latérale (.sidebar-actions) : même largeur, « logo nom ». Dès qu'un nom ne tient
+  // plus dans sa part, tous ne gardent que leur logo ; le nom reste dans la bulle d'aide et le nom accessible.
+  static final class Trio extends JPanel {
+    static final int GAP = 4;
+    private final List<Btn> buttons = new ArrayList<>();
+    private final List<String> logos = new ArrayList<>();
+    private boolean compact;
+
+    Trio() {
+      super(new GridLayout(1, 0, GAP, 0));
+      setOpaque(false);
+    }
+
+    Btn add(String logo, String name, Kind kind, String tip, Runnable run) {
+      Btn b = new Btn(logo + " " + name, kind);
+      // Peu de marge sur les côtés, comme padding: 6px 2px : les noms tiennent dans une barre de largeur normale.
+      b.setBorder(BorderFactory.createEmptyBorder(6, 2, 6, 2));
+      b.setToolTipText(tip);
+      b.getAccessibleContext().setAccessibleName(name);
+      b.putClientProperty("younesh.full", logo + " " + name);
+      b.addActionListener(e -> run.run());
+      buttons.add(b);
+      logos.add(logo);
+      add(b);
+      return b;
+    }
+
+    boolean compact() {
+      return compact;
+    }
+
+    // Logos seuls quand l'un des noms complets dépasse la part de chaque bouton.
+    static boolean compact(int width, int count, int[] needed) {
+      if (count == 0) return false;
+      int cell = (width - GAP * (count - 1)) / count;
+      for (int n : needed) if (n > cell) return true;
+      return false;
+    }
+
+    @Override
+    public void doLayout() {
+      Insets in = getInsets();
+      int[] needed = new int[buttons.size()];
+      for (int i = 0; i < needed.length; i++) {
+        Btn b = buttons.get(i);
+        Insets bi = b.getInsets();
+        needed[i] = b.getFontMetrics(b.getFont()).stringWidth((String) b.getClientProperty("younesh.full")) + bi.left + bi.right;
+      }
+      compact = compact(getWidth() - in.left - in.right, buttons.size(), needed);
+      for (int i = 0; i < needed.length; i++) {
+        Btn b = buttons.get(i);
+        String text = compact ? logos.get(i) : (String) b.getClientProperty("younesh.full");
+        if (!text.equals(b.getText())) b.setText(text);
+      }
+      super.doLayout();
+    }
+  }
+
   // Choix exclusif dans un cadre (le « Type » de la fenêtre de discussion).
   static final class Segmented extends JPanel {
     private final List<Btn> buttons = new ArrayList<>();

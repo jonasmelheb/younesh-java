@@ -80,7 +80,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private Toasts toasts;
   // Les boutons d'icônes à côté de la recherche, et le compteur de tunnels en bas : visibles seulement si SSH est activé.
   private final JPanel icons = new JPanel(new GridLayout(1, 0, 6, 0));
-  private Ui.Btn quickBtn, sbxBtn, sshBtn, folderBtn;
+  private Ui.Btn sbxBtn, sshBtn, folderBtn;
   private final Ui.Btn tunnelsBtn = new Ui.Btn("", Ui.Kind.GHOST);
   private String screens;
   private TrayIcon tray;
@@ -198,17 +198,13 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     brandRow.add(brand, BorderLayout.CENTER);
     fix(brandRow, 38);
 
-    JPanel actions = new JPanel(new GridLayout(1, 2, 6, 0));
-    actions.setOpaque(false);
+    // Trois boutons de même largeur, comme la version Electron : Claude (la fenêtre « Nouvelle discussion », Claude Code
+    // choisi, Terminal reste au choix), le terminal rapide dans le dossier personnel, et une nouvelle sandbox.
+    Ui.Trio actions = new Ui.Trio();
     actions.setBorder(BorderFactory.createEmptyBorder(4, 10, 8, 10));
-    Ui.Btn add = new Ui.Btn("+ Discussion", Ui.Kind.PRIMARY);
-    add.setToolTipText("Nouvelle discussion (Ctrl+Maj+T)");
-    add.addActionListener(e -> openNew("shell", null));
-    Ui.Btn claude = new Ui.Btn("✳ Claude", Ui.Kind.NORMAL);
-    claude.setToolTipText("Nouvelle discussion Claude Code (Ctrl+Maj+N)");
-    claude.addActionListener(e -> openNew("claude", null));
-    actions.add(add);
-    actions.add(claude);
+    actions.add("✳", "Claude", Ui.Kind.PRIMARY, "Nouvelle discussion Claude Code (Ctrl+Maj+N)", () -> openNew("claude", null));
+    actions.add("›_", "Terminal", Ui.Kind.NORMAL, "Terminal dans ton dossier personnel (Ctrl+Maj+Q)", this::quickTerminal);
+    actions.add("⧉", "Sandbox", Ui.Kind.NORMAL, "Nouvelle sandbox sbx", () -> Sbx.newSandbox(this, null));
     fix(actions, 30 + 12);
 
     JPanel row = new JPanel(new BorderLayout(6, 0));
@@ -220,10 +216,6 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       public void changedUpdate(DocumentEvent e) { sidebar.setFilter(search.getText()); }
     });
     icons.setOpaque(false);
-    quickBtn = new Ui.Btn("›_", Ui.Kind.ICON);
-    quickBtn.setFont(Ui.font(13, true));
-    quickBtn.setToolTipText("Terminal rapide dans ton dossier personnel (Ctrl+Maj+Q)");
-    quickBtn.addActionListener(e -> quickTerminal());
     sbxBtn = new Ui.Btn(Ui.SvgIcon.cube());
     sbxBtn.setToolTipText("Sandbox sbx : nouvelle ou existante, préparer le poste, configurer");
     sbxBtn.addActionListener(e -> sbxMenu(sbxBtn));
@@ -276,7 +268,6 @@ final class Younesh extends JFrame implements Sidebar.Actions {
 
   private void fillIcons() {
     icons.removeAll();
-    icons.add(quickBtn);
     icons.add(sbxBtn);
     if (store.settings.ssh) icons.add(sshBtn);
     icons.add(folderBtn);
