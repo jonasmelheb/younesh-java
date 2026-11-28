@@ -29,14 +29,17 @@ Younesh se met ensuite à jour tout seul : il télécharge la nouvelle version e
 - `/rename` dans Claude Code renomme la discussion.
 - **Sandbox sbx** : le bouton ⧉ Sandbox crée une sandbox pour un projet en cochant ce qu'il faut y installer ; le bouton cube, à côté de la recherche, sert aussi à **ouvrir une sandbox existante** (liste tirée de `sbx ls`, même celles créées dans un autre terminal), préparer le poste et configurer sbx. Clic droit sur une sandbox : rouvrir Claude, installer, supprimer. Comme la version Electron, la configuration est en trois couches (`cli`, `setup`, `installs`) ; sous Windows, « Préparer le poste » commence par les trois étapes sans lesquelles sbx ne marche pas (plateforme d'hyperviseur, winget, sbx), chacune ouverte dans un PowerShell administrateur après la confirmation de Windows. La configuration reste sur le PC et s'importe ou s'exporte en JSON (bouton cube → Configurer sbx). Variables : `{projet}`, `{dossier}`, `{script}`, et `{secret:NOM}`, demandé au lancement et jamais enregistré : Younesh le donne au shell comme variable d'environnement, la commande tapée ne contient que son nom (`$env:NOM`, `"%NOM%"` ou `"$NOM"`), la variable est effacée après la commande (en PowerShell même après Ctrl+C), le shell d'aide repart à neuf avant l'étape suivante, et la discussion « Préparation du poste (sbx) » n'est pas gardée d'une session à l'autre. Un secret placé dans un texte entre apostrophes ('…'), où le shell ne remplacerait pas la variable, est refusé avec un message.
 - **SSH et tunnels** (à activer dans les Réglages), comme la version Electron : le bouton serveur ajoute des connexions SSH dans la barre latérale ou les importe depuis `~/.ssh/config`. Younesh lance le client OpenSSH livré avec Windows : clés, agent SSH et `known_hosts` marchent comme d'habitude. Les **tunnels** (local `-L`, distant `-R`, proxy SOCKS `-D`) tournent en arrière-plan, chacun avec son interrupteur. Quand ssh demande un mot de passe, une phrase de passe ou de confirmer un nouveau serveur, Younesh pose la question dans une petite fenêtre. Un tunnel qui coupe se relance tout seul, et un tunnel peut s'ouvrir au démarrage. Aucun mot de passe n'est enregistré.
-- **Liens** : les adresses web dans le terminal sont en bleu souligné ; un clic les ouvre dans le navigateur.
+- **Liens** : les adresses web dans le terminal, et les liens OSC 8 (texte qui cache une adresse, comme en écrit Claude Code), sont en bleu souligné ; un clic les ouvre directement dans le navigateur, sans fenêtre de confirmation. Le texte qui suit un lien OSC 8 n'est plus souligné.
+- **Sélection dans Claude** : la souris sélectionne sans Maj, même quand Claude Code capture la souris, puis Ctrl+C copie ; la molette fait toujours défiler Claude.
 - **Branche git** sous le nom de chaque discussion, lue directement dans `.git`. Le chemin est dans la barre du haut.
 - **Palette rapide** (Ctrl+Shift+P), recherche dans la barre latérale (sans accents).
 - **Thèmes** Sombre, Minuit, Graphite, Clair ; police, taille, historique, shell et répertoire par défaut.
 - Points d'état : vert = en cours, bleu = nouvelle sortie, rouge = terminé, gris = pas démarré.
+- **Contenu des terminaux retrouvé** au redémarrage (shells et SSH, à décocher dans les Réglages).
+- **Fenêtres** : une fenêtre plus haute que l'écran défile au milieu ; le titre et les boutons restent visibles.
 - Tout est enregistré dans `%APPDATA%\younesh-java\younesh.json` (`~/.younesh-java` ailleurs).
 
-Pas encore porté depuis la version Electron : côte à côte, restauration du contenu, import/export, effet Mica.
+Pas encore porté depuis la version Electron : côte à côte, recherche dans le terminal (Ctrl+Maj+F), import/export, thème automatique et style du curseur, taille du texte au clavier, fichier déposé dans le terminal, copie demandée par un programme (OSC 52), notifications OSC 9/777/99, effet Mica.
 
 ## Raccourcis
 
