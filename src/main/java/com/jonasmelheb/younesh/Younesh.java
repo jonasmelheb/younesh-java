@@ -79,6 +79,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private final JPanel topbar = new JPanel();
   private final JComponent activeDot;
   private final JLabel title = Ui.label("", 13, null), path = Ui.label("", 12, null);
+  private final Ui.Btn sbxCommandsBtn = new Ui.Btn("⧉ Réseau et commandes", Ui.Kind.GHOST);
   private Toasts toasts;
   // Les boutons d'icônes à côté de la recherche, et le compteur de tunnels en bas : visibles seulement si SSH est activé.
   private final JPanel icons = new JPanel(new GridLayout(1, 0, 6, 0));
@@ -322,6 +323,17 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     topbar.add(Box.createHorizontalStrut(8));
     path.setMinimumSize(new Dimension(0, 0));
     topbar.add(path);
+    // Sandbox déjà créée : sa fenêtre de commandes sbx (réseau, ports, secret, détails, arrêt).
+    topbar.add(Box.createHorizontalStrut(8));
+    sbxCommandsBtn.setToolTipText("Réseau, ports, secret et autres commandes sbx de cette sandbox");
+    sbxCommandsBtn.setFont(Ui.font(12, false));
+    sbxCommandsBtn.setBorder(BorderFactory.createEmptyBorder(3, 8, 3, 8));
+    sbxCommandsBtn.addActionListener(e -> {
+      Store.Session s = store.session(store.activeId);
+      if (SbxWindow.available(s)) SbxWindow.open(this, s);
+    });
+    sbxCommandsBtn.setVisible(false);
+    topbar.add(sbxCommandsBtn);
     topbar.add(Box.createHorizontalGlue());
     return topbar;
   }
@@ -860,6 +872,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   void updateTopbar() {
     Store.Session s = store.session(store.activeId);
     activeDot.setVisible(s != null);
+    sbxCommandsBtn.setVisible(SbxWindow.available(s));
     showGrid();   // les en-têtes des panneaux suivent les noms
     if (s == null) {
       title.setText("");
@@ -1198,6 +1211,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       Term t = terms.get(s.id);
       if (s.sbx != null) {
         Ui.item(m, "⧉ Rouvrir Claude dans la sandbox", () -> restart(s));
+        if (SbxWindow.available(s)) Ui.item(m, "⧉ Réseau et commandes sbx…", () -> SbxWindow.open(this, s));
         Ui.item(m, "⧉ Installer dans la sandbox…", () -> Sbx.install(this, s));
         Ui.item(m, "⧉ Supprimer la sandbox…", null, () -> Sbx.remove(this, s), true);
         Ui.separator(m);
@@ -1438,6 +1452,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       m.put("Nouveau tunnel SSH", () -> Ssh.form(this, null, null));
     }
     Store.Session active = store.session(store.activeId);
+    if (SbxWindow.available(active)) m.put("Réseau et commandes sbx de « " + active.sbx.projet + " »", () -> SbxWindow.open(this, active));
     if (active != null) m.put(store.panes.isEmpty() ? "Ouvrir à côté la dernière discussion (Ctrl+Maj+E)" : "Revenir à une seule discussion (Ctrl+Maj+E)", this::toggleSplit);
     if (store.panes.size() > 1) {
       m.put("Panneau suivant (Ctrl+Alt+→)", () -> cyclePane(1));
