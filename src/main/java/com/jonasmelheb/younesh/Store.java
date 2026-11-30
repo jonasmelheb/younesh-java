@@ -87,6 +87,9 @@ public final class Store {
   public Settings settings = new Settings();
   public String activeId;
   public int[] bounds;
+  // Discussions visibles dans la même page (2 à 4, voir Panes) ; vide : une seule, l'active.
+  public List<String> panes = new ArrayList<>();
+  public double paneX = 0.5, paneY = 0.5;   // séparateurs : part de la colonne de gauche et de la rangée du haut
 
   private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -112,6 +115,7 @@ public final class Store {
         if (s.folders == null) s.folders = new ArrayList<>();
         if (s.sessions == null) s.sessions = new ArrayList<>();
         if (s.tunnels == null) s.tunnels = new ArrayList<>();
+        if (s.panes == null) s.panes = new ArrayList<>();
         if (s.settings.sbxLastInstalls == null) s.settings.sbxLastInstalls = new ArrayList<>();
         if (s.settings.sbxDone == null) s.settings.sbxDone = new java.util.HashMap<>();
         // Les secrets ne survivent pas à Younesh : une commande qui les attendait ne sera jamais tapée.

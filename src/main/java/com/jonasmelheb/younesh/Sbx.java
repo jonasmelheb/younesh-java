@@ -228,32 +228,13 @@ final class Sbx {
 
   // Sandboxes déjà créées. « sbx ls --json » renvoie une liste ; les anciennes versions l'emballent dans { sandboxes }.
   static List<Existing> list() throws IOException {
-    Map<String, String> env = Pty.freshEnv();
-    ProcessBuilder pb = new ProcessBuilder(Pty.which(env, "sbx"), "ls", "--json");
-    pb.environment().clear();
-    pb.environment().putAll(env);
-    Process p;
-    try {
-      p = pb.start();
-    } catch (IOException e) {
-      throw new IOException("sbx est introuvable sur ce PC : installe-le avec « Préparer le poste ».");
-    }
-    CompletableFuture<String> out = CompletableFuture.supplyAsync(() -> read(p.getInputStream()));
-    CompletableFuture<String> err = CompletableFuture.supplyAsync(() -> read(p.getErrorStream()));
-    try {
-      if (!p.waitFor(30, TimeUnit.SECONDS)) {
-        p.destroyForcibly();
-        throw new IOException("sbx ne répond pas.");
-      }
-    } catch (InterruptedException e) {
-      throw new IOException("Recherche interrompue.");
-    }
-    if (p.exitValue() != 0) {
-      String msg = err.join().trim();
-      throw new IOException(msg.isEmpty() ? "sbx ls a échoué (code " + p.exitValue() + ")." : msg);
+    SbxCommands.Result r = SbxCommands.run(List.of("ls", "--json"));
+    if (!r.ok()) {
+      String msg = r.err().trim();
+      throw new IOException(msg.isEmpty() ? "sbx ls a échoué (code " + r.code() + ")." : msg);
     }
     try {
-      JsonElement data = JsonParser.parseString(out.join());
+      JsonElement data = JsonParser.parseString(r.out());
       JsonElement items = data.isJsonObject() ? data.getAsJsonObject().get("sandboxes") : data;
       List<Existing> found = new ArrayList<>();
       if (items != null && items.isJsonArray()) {

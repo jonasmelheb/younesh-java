@@ -40,6 +40,15 @@ class YouneshTest {
   }
 
   @Test
+  void pageKeysSwitchPanesOnlyWithShiftAndSeveralPanes() {
+    assertTrue(Younesh.pageStep(true, 2));
+    assertTrue(Younesh.pageStep(true, 4));
+    // Sans panneau, ou sans Maj : discussion suivante / précédente, comme avant.
+    assertFalse(Younesh.pageStep(true, 0));
+    assertFalse(Younesh.pageStep(false, 3));
+  }
+
+  @Test
   void basenameOfWindowsAndPosixPaths() {
     assertEquals("b", Younesh.basename("C:\\a\\b"));
     assertEquals("b", Younesh.basename("C:\\a\\b\\"));
