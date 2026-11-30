@@ -75,26 +75,25 @@ final class SbxCommands {
     return a;
   }
 
-  // Retire une règle ajoutée à la main : une commande par adresse, avec --resource et la portée de la règle
-  // (--sandbox <projet> pour cette sandbox, rien pour une règle globale). Pas par --id : rien ne garantit que l'id du
-  // JSON soit le RULE_ID qu'attend « policy rm --id » (celui de --wide). Liste vide si la règle ne se retire pas
-  // (default-*, kit:*, provisioned…) ou si une adresse est suspecte.
-  static List<List<String>> policyRemove(String projet, Rule r) {
-    if (!r.removable()) return List.of();
-    List<List<String>> out = new ArrayList<>();
-    for (String resource : r.resources()) {
-      if (argProblem(resource) != null) return List.of();
-      List<String> a = new ArrayList<>(List.of("policy", "rm", "network"));
-      if (!r.global()) {
-        a.add("--sandbox");
-        a.add(projet);
-      }
-      a.add("--resource");
-      a.add(resource);
-      a.add("-f");
-      out.add(a);
+  // Retire une règle de la liste par son id (celui de « policy ls --json », un UUID pour une règle ajoutée à la main),
+  // comme la version Electron : par adresse, avec -f, sbx pourrait emporter une autre règle sur la même adresse, et une
+  // commande par adresse pourrait laisser une règle à moitié retirée. Portée : --sandbox <projet>, ou rien pour une
+  // règle globale. null si la règle ne se retire pas d'ici (voir Rule.removable).
+  static List<String> policyRemove(String projet, Rule r) {
+    if (!r.removable(projet)) return null;
+    List<String> a = new ArrayList<>(List.of("policy", "rm", "network"));
+    if (!r.global()) {
+      a.add("--sandbox");
+      a.add(projet);
     }
-    return out;
+    a.addAll(List.of("--id", r.id(), "-f"));
+    return a;
+  }
+
+  // Retrait manuel, seulement quand la liste de sbx n'a pas pu être lue : une seule adresse, de cette sandbox
+  // (--resource avec plusieurs adresses n'est pas documenté). L'adresse doit avoir passé resourceProblem.
+  static List<String> policyRemoveResource(String projet, String resource) {
+    return List.of("policy", "rm", "network", "--sandbox", projet, "--resource", resource.trim(), "-f");
   }
 
   static List<String> portList(String projet) {
@@ -213,12 +212,18 @@ final class SbxCommands {
     return SERVICES.contains(service) ? null : "Service inconnu pour sbx : " + visible(String.valueOf(service)) + ".";
   }
 
-  // Un argument venu de la sortie de sbx (id ou adresse d'une règle), renvoyé à sbx : ni option, ni caractère invisible.
-  static String argProblem(String arg) {
-    if (blank(arg)) return "vide";
-    String x = arg.trim();
-    if (x.startsWith("-") || CONTROL.matcher(x).find()) return "refusé";
-    return null;
+  // Une seule adresse (retrait manuel) : mêmes règles que pour l'ajout, sans virgule.
+  static String resourceProblem(String text) {
+    if (text != null && text.contains(",")) return "Une seule adresse à la fois.";
+    return resourcesProblem(text);
+  }
+
+  // L'id d'une règle lu dans la sortie de sbx, avant de le lui renvoyer : liste blanche, comme la version Electron.
+  // Pas de tiret au début (sbx le lirait comme une option), ni espace, guillemet ou caractère invisible.
+  private static final Pattern RULE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
+
+  static boolean ruleId(String id) {
+    return id != null && RULE_ID.matcher(id).matches();
   }
 
   // ---------- Lecture défensive des sorties ----------
@@ -237,19 +242,23 @@ final class SbxCommands {
       return type.isEmpty() || type.toLowerCase(Locale.ROOT).startsWith("network");
     }
 
+    // Portée globale (« global », comme la version Electron : aussi « all » ou « * »).
     boolean global() {
-      return scope.isEmpty() || scope.equalsIgnoreCase("global");
+      return scope.equalsIgnoreCase("global") || scope.equalsIgnoreCase("all") || scope.equals("*");
     }
 
-    // Propre à cette sandbox : portée « sandbox:<projet> ».
+    // De cette sandbox : portée « sandbox:<projet> », ou aucune (sbx ne l'a pas dit, c'est la sandbox demandée).
     boolean of(String projet) {
-      return scope.equalsIgnoreCase("sandbox:" + projet) || scope.equalsIgnoreCase(projet);
+      return scope.isEmpty() || scope.equalsIgnoreCase("sandbox:" + projet) || scope.equalsIgnoreCase(projet);
     }
 
-    // Seules les règles ajoutées à la main se retirent : jamais default-*, kit:* ni une règle de kit (provisioned).
-    boolean removable() {
+    // Seules les règles ajoutées à la main, avec un id utilisable, se retirent, et seulement dans une portée connue
+    // (globale ou cette sandbox) : jamais default-*, kit:*, une règle de kit (provisioned), ni celle d'une autre
+    // sandbox, qui partirait avec la mauvaise portée.
+    boolean removable(String projet) {
       String i = id == null ? "" : id.toLowerCase(Locale.ROOT);
-      return "added".equalsIgnoreCase(createdVia) && !i.startsWith("default-") && !i.startsWith("kit:") && !resources().isEmpty();
+      return "added".equalsIgnoreCase(createdVia) && ruleId(id) && !i.startsWith("default-") && !i.startsWith("kit:")
+        && (global() || of(projet));
     }
 
     List<String> resources() {

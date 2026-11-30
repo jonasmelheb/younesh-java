@@ -47,26 +47,45 @@ class SbxCommandsTest {
   }
 
   @Test
-  void removeByResourceWithTheRuleScope() {
+  void removeByIdWithTheRuleScope() {
     SbxCommands.Rule here = rule("0b6f5a8e-1111-4222-8333-944455556666", "api.example.com,cdn.example.com", "sandbox:demo", "added");
-    assertEquals(List.of(
-        List.of("policy", "rm", "network", "--sandbox", "demo", "--resource", "api.example.com", "-f"),
-        List.of("policy", "rm", "network", "--sandbox", "demo", "--resource", "cdn.example.com", "-f")),
+    assertEquals(List.of("policy", "rm", "network", "--sandbox", "demo", "--id", "0b6f5a8e-1111-4222-8333-944455556666", "-f"),
       SbxCommands.policyRemove("demo", here));
+    // Sans portée : la sandbox demandée.
+    assertEquals(List.of("policy", "rm", "network", "--sandbox", "demo", "--id", "r-1", "-f"), SbxCommands.policyRemove("demo", rule("r-1", "a.example.com", "", "added")));
     // Règle globale : sans --sandbox.
     SbxCommands.Rule global = rule("0b6f5a8e-1111-4222-8333-944455556667", "*.example.org", "global", "added");
-    assertEquals(List.of(List.of("policy", "rm", "network", "--resource", "*.example.org", "-f")), SbxCommands.policyRemove("demo", global));
+    assertEquals(List.of("policy", "rm", "network", "--id", "0b6f5a8e-1111-4222-8333-944455556667", "-f"), SbxCommands.policyRemove("demo", global));
   }
 
   @Test
-  void defaultAndKitRulesAreNeverRemoved() {
-    assertFalse(rule("default-deny-all", "**", "global", "added").removable());
-    assertFalse(rule("kit:demo", "api.example.com", "sandbox:demo", "added").removable());
-    assertFalse(rule("0b6f", "api.example.com", "sandbox:demo", "provisioned").removable());
-    assertFalse(rule("0b6f", "api.example.com", "sandbox:demo", "").removable());
-    assertEquals(List.of(), SbxCommands.policyRemove("demo", rule("default-ai-services", "api.example.com", "global", "")));
-    // Une adresse lue dans la sortie qui ressemblerait à une option n'est pas renvoyée à sbx.
-    assertEquals(List.of(), SbxCommands.policyRemove("demo", rule("0b6f", "--all", "sandbox:demo", "added")));
+  void manualRemoveTakesOneCheckedAddress() {
+    assertEquals(List.of("policy", "rm", "network", "--sandbox", "demo", "--resource", "api.example.com", "-f"),
+      SbxCommands.policyRemoveResource("demo", " api.example.com "));
+    assertNull(SbxCommands.resourceProblem("*.example.org"));
+    assertNotNull(SbxCommands.resourceProblem("a.example.com,b.example.com"));
+    assertNotNull(SbxCommands.resourceProblem("a.example.com\""));
+    assertNotNull(SbxCommands.resourceProblem("*"));
+    assertNotNull(SbxCommands.resourceProblem(""));
+  }
+
+  @Test
+  void onlyRulesAddedByHandWithAUsableIdAndAKnownScopeAreRemoved() {
+    assertFalse(rule("default-deny-all", "**", "global", "added").removable("demo"));
+    assertFalse(rule("kit:demo", "api.example.com", "sandbox:demo", "added").removable("demo"));
+    assertFalse(rule("0b6f", "api.example.com", "sandbox:demo", "provisioned").removable("demo"));
+    assertFalse(rule("0b6f", "api.example.com", "sandbox:demo", "").removable("demo"));
+    assertNull(SbxCommands.policyRemove("demo", rule("default-ai-services", "api.example.com", "global", "")));
+    // Id absent ou suspect : rien n'est renvoyé à sbx.
+    assertNull(SbxCommands.policyRemove("demo", rule(null, "api.example.com", "sandbox:demo", "added")));
+    for (String bad : List.of("--all", "-x", "a b", "a\"b", "a\u0007", "", "x".repeat(129)))
+      assertFalse(rule(bad, "api.example.com", "sandbox:demo", "added").removable("demo"), bad);
+    // Règle d'une autre sandbox : elle partirait avec la mauvaise portée.
+    SbxCommands.Rule other = rule("0b6f5a8e-1111-4222-8333-944455556668", "api.example.com", "sandbox:autre", "added");
+    assertFalse(other.removable("demo"));
+    assertFalse(other.global());
+    assertFalse(other.of("demo"));
+    assertNull(SbxCommands.policyRemove("demo", other));
   }
 
   @Test
@@ -149,13 +168,13 @@ class SbxCommandsTest {
     assertTrue(added.of("demo"));
     assertFalse(added.global());
     assertEquals("added", added.createdVia());
-    assertTrue(added.removable());
+    assertTrue(added.removable("demo"));
     assertEquals("net:connect:tcp", added.detail());
-    assertFalse(rules.get(1).removable());
+    assertFalse(rules.get(1).removable("demo"));
     SbxCommands.Rule deny = rules.get(2);
     assertEquals("deny", deny.decision());
     assertTrue(deny.global());
-    assertFalse(deny.removable());
+    assertFalse(deny.removable("demo"));
     assertFalse(rules.get(3).network());
   }
 

@@ -82,7 +82,7 @@ final class SbxWindow {
 
   private void network() {
     m.field(null, title("Réseau"));
-    m.field(null, Ui.label("<html><div style='width:540px'>Tout ce qu'aucune règle n'autorise est bloqué (règle default-deny-all). "
+    m.field(null, Ui.label("<html><div style='width:470px'>Tout ce qu'aucune règle n'autorise est bloqué (règle default-deny-all). "
       + "Bloquer l'emporte sur autoriser.</div></html>", 12, null));
     m.field(null, rules);
 
@@ -153,8 +153,31 @@ final class SbxWindow {
       if (found != null) return () -> drawRules(found);
       // Format inattendu : la sortie texte, avec les RULE_ID, telle quelle.
       SbxCommands.Result text = json.ok() ? SbxCommands.run(SbxCommands.policyListText(projet)) : json;
-      return () -> raw(rules, text);
+      return () -> {
+        raw(rules, text);
+        if (text.ok()) manualRemove();
+      };
     }, msg -> message(rules, msg));
+  }
+
+  // Liste de sbx illisible : un champ pour retirer une règle de cette sandbox par son adresse, une à la fois.
+  private void manualRemove() {
+    JTextField address = Ui.input("", "Adresse de la règle à retirer (cette sandbox)");
+    JLabel error = Ui.label(" ", 12, Theme.DANGER);
+    Ui.Btn rm = button("Retirer", Ui.Kind.NORMAL);
+    rm.addActionListener(e -> {
+      String problem = SbxCommands.resourceProblem(address.getText());
+      error.setText(problem == null ? " " : problem);
+      if (problem == null) exec(List.of(SbxCommands.policyRemoveResource(projet, address.getText())), ok -> loadRules());
+    });
+    JPanel line = new JPanel(new BorderLayout(8, 0));
+    line.setOpaque(false);
+    line.add(address, BorderLayout.CENTER);
+    line.add(rm, BorderLayout.EAST);
+    rules.add(Box.createVerticalStrut(6));
+    rules.add(left(line));
+    rules.add(left(error));
+    refresh(rules);
   }
 
   private void drawRules(List<SbxCommands.Rule> all) {
@@ -162,7 +185,8 @@ final class SbxWindow {
     List<SbxCommands.Rule> here = new ArrayList<>(), global = new ArrayList<>();
     for (SbxCommands.Rule r : all) {
       if (!r.network()) continue;
-      if (r.of(projet)) here.add(r); else global.add(r);
+      // Comme la version Electron : globales d'un côté, le reste de l'autre (une autre sandbox y est nommée, sans Retirer).
+      if (r.global()) global.add(r); else here.add(r);
     }
     group("Cette sandbox", here, "Aucune règle propre à cette sandbox.");
     rules.add(Box.createVerticalStrut(8));
@@ -194,23 +218,26 @@ final class SbxWindow {
       .filter(x -> x != null && !x.isBlank()).toList());
     if (!sub.isEmpty()) text.add(left(Ui.label(sub, 11, null)));
     JComponent side;
-    if (r.removable()) {
+    if (r.removable(projet)) {
       Ui.Btn rm = button("Retirer", Ui.Kind.NORMAL);
       rm.addActionListener(e -> removeRule(r));
       side = rm;
     } else {
-      side = Ui.label(r.id() != null && r.id().startsWith("kit:") || "provisioned".equalsIgnoreCase(r.createdVia()) ? "kit" : "par défaut", 11, null);
-      side.setToolTipText("Règle fournie par sbx : elle ne se retire pas d'ici.");
+      boolean kit = r.id() != null && r.id().startsWith("kit:") || "provisioned".equalsIgnoreCase(r.createdVia());
+      boolean added = "added".equalsIgnoreCase(r.createdVia());
+      side = Ui.label(kit ? "kit" : added ? "" : "par défaut", 11, null);
+      side.setToolTipText(added ? "Règle d'une autre portée ou sans id lisible : elle ne se retire pas d'ici."
+        : "Règle fournie par sbx : elle ne se retire pas d'ici.");
     }
     return card(decision, text, side);
   }
 
   private void removeRule(SbxCommands.Rule r) {
-    List<List<String>> cmds = SbxCommands.policyRemove(projet, r);
-    if (cmds.isEmpty()) return;
-    if (r.global() && !app.confirm("Retirer la règle « " + String.join(", ", r.resources()) + " » ?\n\nElle vaut pour toutes les sandboxes, "
-      + "pas seulement « " + projet + " » : elle sera retirée partout.")) return;
-    exec(cmds, ok -> loadRules());
+    List<String> args = SbxCommands.policyRemove(projet, r);
+    if (args == null) return;
+    if (r.global() && !app.confirm("Cette règle vaut pour toutes les sandboxes, pas seulement « " + projet + " ». La retirer pour toutes ?\n\n"
+      + String.join(", ", r.resources()))) return;
+    exec(List.of(args), ok -> loadRules());
   }
 
   // ---------- Ports ----------
@@ -296,7 +323,7 @@ final class SbxWindow {
     line.add(service, BorderLayout.CENTER);
     line.add(set, BorderLayout.EAST);
     m.field("Service", line);
-    m.field(null, Ui.label("<html><div style='width:540px'>La commande s'ouvre dans un terminal : tu y tapes la valeur, que sbx garde. "
+    m.field(null, Ui.label("<html><div style='width:470px'>La commande s'ouvre dans un terminal : tu y tapes la valeur, que sbx garde. "
       + "Younesh ne la voit pas et ne l'enregistre pas.</div></html>", 11, null));
   }
 
@@ -398,7 +425,7 @@ final class SbxWindow {
 
   private void message(JPanel p, String text) {
     p.removeAll();
-    p.add(left(Ui.label("<html><div style='width:540px'>" + esc(text) + "</div></html>", 12, Theme.DANGER)));
+    p.add(left(Ui.label("<html><div style='width:470px'>" + esc(text) + "</div></html>", 12, Theme.DANGER)));
     refresh(p);
   }
 
