@@ -979,7 +979,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private void focusPaneOf(java.awt.Component c) {
     if (store.panes.isEmpty()) return;
     PaneGrid.Pane p = (PaneGrid.Pane) SwingUtilities.getAncestorOfClass(PaneGrid.Pane.class, c);
-    if (p == null || p.term.session.id.equals(store.activeId) || store.session(p.term.session.id) == null) return;
+    if (p == null || p.inHead(c) || p.term.session.id.equals(store.activeId) || store.session(p.term.session.id) == null) return;
     Store.Session s = p.term.session;
     SwingUtilities.invokeLater(() -> {
       if (store.panes.contains(s.id) && !s.id.equals(store.activeId)) activate(s);

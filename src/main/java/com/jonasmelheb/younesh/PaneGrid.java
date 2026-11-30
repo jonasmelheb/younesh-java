@@ -217,6 +217,12 @@ final class PaneGrid extends JPanel {
       }
     }
 
+    // Le clic tombe dans l'en-tête (nom ou ×) : il ne rend pas le panneau actif. Sinon, un × sur un panneau inactif
+    // l'activait à l'appui puis le fermait au relâché, et c'était son voisin qui devenait actif.
+    boolean inHead(java.awt.Component c) {
+      return javax.swing.SwingUtilities.isDescendingFrom(c, head);
+    }
+
     boolean dimmed() {
       return split && !focused;
     }
