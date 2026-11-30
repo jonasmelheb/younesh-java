@@ -178,6 +178,24 @@ class SbxCommandsTest {
     assertFalse(rules.get(3).network());
   }
 
+  // Règles et port exacts relevés sur le PC (sbx 0.54.1) : le type est dans « resource_type ».
+  @Test
+  void readsResourceTypeAndThePortOfSbx054() {
+    List<SbxCommands.Rule> rules = SbxCommands.rules("""
+      { "rules": [
+        { "id": "default-fs-read-allow-all", "name": "default-fs-read-allow-all", "policy_id": "local-policy", "scope": "global",
+          "applies_to": "all", "resource_type": "filesystem:read", "decision": "allow", "resources": ["**"], "origin": "local",
+          "layer": "local", "status": "active", "editable": false, "provenance": { "created_via": "default" }, "actions": ["fs:mount:read"] },
+        { "id": "default-fs-write-allow-all", "scope": "global", "resource_type": "filesystem:write", "decision": "allow", "resources": ["**"] },
+        { "id": "0b6f5a8e-1111-4222-8333-944455556666", "scope": "sandbox:demo", "resource_type": "network", "decision": "allow",
+          "resources": ["api.example.com"], "provenance": { "created_via": "added" } }
+      ] }""");
+    assertNotNull(rules);
+    assertEquals(List.of(false, false, true), rules.stream().map(SbxCommands.Rule::network).toList());
+    assertEquals(List.of("127.0.0.1:60000:18080"), SbxCommands.ports(
+      "[{\"host_ip\":\"127.0.0.1\",\"host_port\":60000,\"sandbox_port\":18080,\"protocol\":\"tcp4\"}]").stream().map(SbxCommands.Port::spec).toList());
+  }
+
   @Test
   void readsAPlainListWithOtherKeyNames() {
     List<SbxCommands.Rule> rules = SbxCommands.rules("""
