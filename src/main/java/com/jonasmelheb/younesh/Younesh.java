@@ -79,7 +79,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private final JPanel topbar = new JPanel();
   private final JComponent activeDot;
   private final JLabel title = Ui.label("", 13, null), path = Ui.label("", 12, null);
-  private final Ui.Btn sbxCommandsBtn = new Ui.Btn("⧉ Réseau et commandes", Ui.Kind.GHOST);
+  private final Ui.Btn sbxCommandsBtn = new Ui.Btn("⧉ Commandes sbx", Ui.Kind.GHOST);
   private Toasts toasts;
   // Les boutons d'icônes à côté de la recherche, et le compteur de tunnels en bas : visibles seulement si SSH est activé.
   private final JPanel icons = new JPanel(new GridLayout(1, 0, 6, 0));
@@ -968,7 +968,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     if (other != null) openBeside(other);
   }
 
-  // Ctrl+Alt+→ / ← : panneau suivant ou précédent.
+  // Ctrl+Maj+Pg suiv / Pg préc : panneau suivant ou précédent.
   void cyclePane(int dir) {
     String next = Panes.next(store.panes, store.activeId, dir);
     Store.Session s = next == null ? null : store.session(next);
@@ -1342,10 +1342,12 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     int k = e.getKeyCode();
     Runnable action = null;
     if (ctrl && k == KeyEvent.VK_TAB) action = () -> cycle(shift ? -1 : 1);
-    // Ctrl+Alt+→ / ← : panneau suivant / précédent. Ctrl+Maj+flèches est pris par PowerShell (sélection par mot) :
-    // ici, seulement avec plusieurs panneaux ; une discussion seule laisse passer la touche au terminal.
-    else if (ctrl && e.isAltDown() && !shift && (k == KeyEvent.VK_RIGHT || k == KeyEvent.VK_LEFT) && store.panes.size() > 1)
-      action = () -> cyclePane(k == KeyEvent.VK_RIGHT ? 1 : -1);
+    // Ctrl+Pg suiv / Pg préc, comme la version Electron : discussion suivante / précédente. Avec Maj et plusieurs
+    // panneaux : panneau suivant / précédent (pageStep).
+    else if (ctrl && (k == KeyEvent.VK_PAGE_DOWN || k == KeyEvent.VK_PAGE_UP)) {
+      int dir = k == KeyEvent.VK_PAGE_DOWN ? 1 : -1;
+      action = pageStep(shift, store.panes.size()) ? () -> cyclePane(dir) : () -> cycle(dir);
+    }
     else if (k == KeyEvent.VK_F2 && !(e.getComponent() instanceof JTextField)) action = () -> {
       Store.Session s = store.session(store.activeId);
       if (s != null) sidebar.startRename(null, s);
@@ -1376,6 +1378,11 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     e.consume();
     SwingUtilities.invokeLater(action);
     return true;
+  }
+
+  // Ctrl+Maj+Pg suiv / Pg préc change de panneau quand il y en a plusieurs ; sinon, de discussion.
+  static boolean pageStep(boolean shift, int panes) {
+    return shift && panes > 1;
   }
 
   private void cycle(int dir) {
@@ -1452,11 +1459,11 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       m.put("Nouveau tunnel SSH", () -> Ssh.form(this, null, null));
     }
     Store.Session active = store.session(store.activeId);
-    if (SbxWindow.available(active)) m.put("Réseau et commandes sbx de « " + active.sbx.projet + " »", () -> SbxWindow.open(this, active));
-    if (active != null) m.put(store.panes.isEmpty() ? "Ouvrir à côté la dernière discussion (Ctrl+Maj+E)" : "Revenir à une seule discussion (Ctrl+Maj+E)", this::toggleSplit);
+    if (SbxWindow.available(active)) m.put("Réseau et commandes sbx de la sandbox", () -> SbxWindow.open(this, active));
+    if (active != null) m.put(store.panes.isEmpty() ? "Discussions côte à côte" : "Revenir à une seule discussion", this::toggleSplit);
     if (store.panes.size() > 1) {
-      m.put("Panneau suivant (Ctrl+Alt+→)", () -> cyclePane(1));
-      m.put("Panneau précédent (Ctrl+Alt+←)", () -> cyclePane(-1));
+      m.put("Panneau suivant", () -> cyclePane(1));
+      m.put("Panneau précédent", () -> cyclePane(-1));
       if (active != null) m.put("Fermer le panneau", () -> closePane(active));
     }
     m.put("Nouveau dossier", this::createFolder);
