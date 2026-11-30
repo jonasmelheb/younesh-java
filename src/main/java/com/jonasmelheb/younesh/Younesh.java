@@ -21,7 +21,6 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.AWTException;
 import java.awt.BorderLayout;
-import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -67,8 +66,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private final Map<String, String> branches = new HashMap<>();
   private Theme theme = Theme.of(store.settings.theme);
 
-  private final CardLayout cards = new CardLayout();
-  private final JPanel terminals = new JPanel(cards);
+  private final JPanel empty = new JPanel(new BorderLayout());
+  private final PaneGrid grid = new PaneGrid(empty);
+  // Dernière activation de chaque discussion : Ctrl+Maj+E ouvre à côté la plus récente.
+  private final Map<String, Long> lastUsed = new HashMap<>();
   private final JPanel sidebarPanel = new JPanel(new BorderLayout());
   private final JPanel main = new JPanel(new BorderLayout());
   private final JSplitPane split;
@@ -78,7 +79,6 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   private final JPanel topbar = new JPanel();
   private final JComponent activeDot;
   private final JLabel title = Ui.label("", 13, null), path = Ui.label("", 12, null);
-  private final JPanel empty = new JPanel(new BorderLayout());
   private Toasts toasts;
   // Les boutons d'icônes à côté de la recherche, et le compteur de tunnels en bas : visibles seulement si SSH est activé.
   private final JPanel icons = new JPanel(new GridLayout(1, 0, 6, 0));
@@ -130,9 +130,14 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     activeDot.setMinimumSize(new Dimension(13, 13));
     activeDot.setMaximumSize(new Dimension(13, 13));
     main.add(topbar(), BorderLayout.NORTH);
-    main.add(terminals, BorderLayout.CENTER);
+    main.add(grid, BorderLayout.CENTER);
     empty.add(emptyMessage(), BorderLayout.CENTER);
-    terminals.add(empty, "empty");
+    grid.setRatios(store.paneX, store.paneY);
+    grid.onMoved(() -> {
+      store.paneX = grid.ratioX();
+      store.paneY = grid.ratioY();
+      save();
+    });
 
     split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, sidebarPanel, main);
     split.setDividerSize(1);
@@ -172,6 +177,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       }
     });
     KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(this::shortcut);
+    // Un clic dans un panneau en fait le panneau actif. On ne fait qu'écouter : le clic arrive au terminal comme avant.
+    Toolkit.getDefaultToolkit().addAWTEventListener(e -> {
+      if (e.getID() == java.awt.event.MouseEvent.MOUSE_PRESSED && e.getSource() instanceof java.awt.Component c) focusPaneOf(c);
+    }, java.awt.AWTEvent.MOUSE_EVENT_MASK);
     new Timer(500, e -> watchAttention()).start();
     // git suspendus (voir GitFix) : seulement pour les sandbox ouvertes, en arrière-plan.
     if (Shells.WIN) new Timer(15000, e -> cleanSandboxLocks()).start();
@@ -183,6 +192,9 @@ final class Younesh extends JFrame implements Sidebar.Actions {
 
     applyTheme();
     refreshBranches();
+    // Les panneaux de la dernière fois, si leurs discussions existent encore ; sinon une seule discussion.
+    store.panes = Panes.restore(store.panes, id -> store.session(id) != null);
+    if (!store.panes.isEmpty() && !store.panes.contains(store.activeId)) store.activeId = store.panes.get(0);
     Store.Session active = store.session(store.activeId);
     if (active != null) activate(active); else showEmpty();
     applySshUi();
@@ -356,7 +368,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     topbar.setOpaque(true);
     topbar.setBorder(BorderFactory.createCompoundBorder(
       BorderFactory.createMatteBorder(0, 0, 1, 0, theme.border), BorderFactory.createEmptyBorder(0, 14, 0, 14)));
-    terminals.setBackground(theme.termBg);
+    grid.setBackground(theme.termBg);
     empty.setBackground(theme.bg);
     split.setBackground(theme.border);
     getRootPane().putClientProperty(FlatClientProperties.TITLE_BAR_BACKGROUND, theme.panel);
@@ -402,19 +414,22 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       }));
       t.onRestart(() -> start(t));
       t.onClose(() -> close(s, true));
-      terminals.add(t.view, s.id);
+      grid.add(s.id, new PaneGrid.Pane(t, () -> closePane(s)));
       return t;
     });
   }
 
+  // Avec des panneaux, la discussion choisie prend la place du panneau actif (sauf si elle est déjà dans un panneau).
   @Override
   public void activate(Store.Session s) {
+    store.panes = Panes.replace(store.panes, store.activeId, s.id);
     store.activeId = s.id;
+    lastUsed.put(s.id, System.currentTimeMillis());
     Term t = ensureTerm(s);
     if (!t.running && !t.exited) start(t);
     t.unread = false;
     t.attention = false;
-    cards.show(terminals, s.id);
+    showPanes();
     updateTopbar();
     sidebar.rebuild();
     save();
@@ -678,7 +693,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     if ("claude".equals(t.session.kind) && now - t.lastInput > 400) t.awaiting = true;
     boolean ring = bell;
     SwingUtilities.invokeLater(() -> {
-      boolean visible = t.session.id.equals(store.activeId);
+      boolean visible = visible(t.session.id);
       if (ring && !(visible && isActive())) raise(t);
       if (!visible && !t.unread) {
         t.unread = true;
@@ -845,6 +860,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
   void updateTopbar() {
     Store.Session s = store.session(store.activeId);
     activeDot.setVisible(s != null);
+    showGrid();   // les en-têtes des panneaux suivent les noms
     if (s == null) {
       title.setText("");
       path.setText("");
@@ -861,9 +877,100 @@ final class Younesh extends JFrame implements Sidebar.Actions {
 
   private void showEmpty() {
     store.activeId = null;
-    cards.show(terminals, "empty");
+    store.panes = new ArrayList<>();
     updateTopbar();
     sidebar.rebuild();
+  }
+
+  // ---------- Panneaux (jusqu'à 4 discussions dans la même page, voir Panes et PaneGrid) ----------
+
+  // Montre la discussion active seule, ou tous les panneaux ; chaque discussion visible est démarrée.
+  private void showPanes() {
+    for (String id : visibleIds()) {
+      Term t = ensureTerm(store.session(id));
+      if (!t.running && !t.exited) start(t);
+    }
+    showGrid();
+  }
+
+  private void showGrid() {
+    grid.show(visibleIds(), store.activeId, id -> {
+      Store.Session x = store.session(id);
+      return x == null ? "" : x.name;
+    });
+  }
+
+  // Les discussions à l'écran : les panneaux, la discussion active seule, ou aucune.
+  private List<String> visibleIds() {
+    if (store.session(store.activeId) == null) return List.of();
+    if (store.panes.isEmpty()) return List.of(store.activeId);
+    return store.panes.stream().filter(id -> store.session(id) != null).toList();
+  }
+
+  boolean visible(String id) {
+    return id != null && (id.equals(store.activeId) || store.panes.contains(id));
+  }
+
+  // « ◫ Ouvrir à côté » : un panneau de plus tant qu'il y en a moins de 4, sinon à la place du panneau actif.
+  void openBeside(Store.Session s) {
+    if (store.session(store.activeId) == null) {
+      activate(s);
+      return;
+    }
+    store.panes = Panes.open(store.panes, store.activeId, s.id);
+    activate(s);
+  }
+
+  // « ◫ Fermer le panneau » : retire ce panneau seulement ; les autres se réarrangent, la discussion reste ouverte.
+  void closePane(Store.Session s) {
+    int i = store.panes.indexOf(s.id);
+    if (i < 0) return;
+    List<String> rest = new ArrayList<>(store.panes);
+    rest.remove(s.id);
+    store.panes = Panes.remove(store.panes, s.id);
+    if (s.id.equals(store.activeId)) {
+      Store.Session next = store.session(rest.get(Math.min(i, rest.size() - 1)));
+      if (next != null) {
+        activate(next);
+        return;
+      }
+    }
+    Store.Session active = store.session(store.activeId);
+    if (active != null) activate(active); else showEmpty();
+  }
+
+  // Ctrl+Maj+E : sans panneau, ouvre à côté la dernière discussion utilisée ; avec, revient à la seule discussion active.
+  void toggleSplit() {
+    Store.Session active = store.session(store.activeId);
+    if (active == null) return;
+    if (!store.panes.isEmpty()) {
+      store.panes = new ArrayList<>();
+      activate(active);
+      return;
+    }
+    Store.Session other = lastUsed.entrySet().stream()
+      .filter(e -> !e.getKey().equals(store.activeId) && store.session(e.getKey()) != null)
+      .max(Map.Entry.comparingByValue()).map(e -> store.session(e.getKey()))
+      .orElse(visibleOrder().stream().filter(x -> !x.id.equals(store.activeId)).findFirst().orElse(null));
+    if (other != null) openBeside(other);
+  }
+
+  // Ctrl+Alt+→ / ← : panneau suivant ou précédent.
+  void cyclePane(int dir) {
+    String next = Panes.next(store.panes, store.activeId, dir);
+    Store.Session s = next == null ? null : store.session(next);
+    if (s != null) activate(s);
+  }
+
+  // Un clic dans un autre panneau que l'actif : il devient actif (barre du haut, liseré, raccourcis).
+  private void focusPaneOf(java.awt.Component c) {
+    if (store.panes.isEmpty()) return;
+    PaneGrid.Pane p = (PaneGrid.Pane) SwingUtilities.getAncestorOfClass(PaneGrid.Pane.class, c);
+    if (p == null || p.term.session.id.equals(store.activeId) || store.session(p.term.session.id) == null) return;
+    Store.Session s = p.term.session;
+    SwingUtilities.invokeLater(() -> {
+      if (store.panes.contains(s.id) && !s.id.equals(store.activeId)) activate(s);
+    });
   }
 
   void openNew(String kind, String folderId) {
@@ -998,15 +1105,28 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       Pty pty = t.pty;
       t.pty = null;
       if (pty != null) pty.close();
-      terminals.remove(t.view);
     }
+    grid.remove(s.id);
+    lastUsed.remove(s.id);
     List<Store.Session> order = visibleOrder();
     int i = order.indexOf(s);
+    // Une discussion visible dans un panneau : son panneau s'en va, un des autres panneaux devient actif.
+    int pi = store.panes.indexOf(s.id);
+    List<String> rest = new ArrayList<>(store.panes);
+    rest.remove(s.id);
+    store.panes = Panes.remove(store.panes, s.id);
     store.sessions.remove(s);
     if (s.id.equals(store.activeId)) {
       order.remove(s);
-      if (order.isEmpty()) showEmpty();
+      Store.Session pane = pi < 0 || rest.isEmpty() ? null : store.session(rest.get(Math.min(pi, rest.size() - 1)));
+      if (pane != null) {
+        store.activeId = pane.id;
+        activate(pane);
+      } else if (order.isEmpty()) showEmpty();
       else activate(order.get(Math.max(0, Math.min(i, order.size() - 1))));
+    } else if (pi >= 0) {
+      if (store.panes.isEmpty() && store.session(store.activeId) != null) activate(store.session(store.activeId));
+      else showPanes();
     }
     sidebar.rebuild();
     save();
@@ -1093,6 +1213,9 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       }
       Ui.item(m, "Renommer", () -> sidebar.startRename(null, s));
       Ui.item(m, "Dupliquer", () -> duplicate(s));
+      boolean inPane = store.panes.contains(s.id);
+      if (!inPane && !s.id.equals(store.activeId) && store.session(store.activeId) != null) Ui.item(m, "◫ Ouvrir à côté", () -> openBeside(s));
+      if (inPane) Ui.item(m, "◫ Fermer le panneau", () -> closePane(s));
       Ui.item(m, s.ssh != null ? (t != null && t.running ? "Se reconnecter" : "Se connecter") : t != null && t.running ? "Redémarrer" : "Démarrer", () -> restart(s));
       Ui.item(m, "Modifier…", () -> {
         if (s.ssh != null) Ssh.edit(this, s, null); else edit(s);
@@ -1205,6 +1328,10 @@ final class Younesh extends JFrame implements Sidebar.Actions {
     int k = e.getKeyCode();
     Runnable action = null;
     if (ctrl && k == KeyEvent.VK_TAB) action = () -> cycle(shift ? -1 : 1);
+    // Ctrl+Alt+→ / ← : panneau suivant / précédent. Ctrl+Maj+flèches est pris par PowerShell (sélection par mot) :
+    // ici, seulement avec plusieurs panneaux ; une discussion seule laisse passer la touche au terminal.
+    else if (ctrl && e.isAltDown() && !shift && (k == KeyEvent.VK_RIGHT || k == KeyEvent.VK_LEFT) && store.panes.size() > 1)
+      action = () -> cyclePane(k == KeyEvent.VK_RIGHT ? 1 : -1);
     else if (k == KeyEvent.VK_F2 && !(e.getComponent() instanceof JTextField)) action = () -> {
       Store.Session s = store.session(store.activeId);
       if (s != null) sidebar.startRename(null, s);
@@ -1226,6 +1353,7 @@ final class Younesh extends JFrame implements Sidebar.Actions {
         };
         case KeyEvent.VK_U -> action = this::jumpToAttention;
         case KeyEvent.VK_P -> action = () -> Dialogs.palette(this);
+        case KeyEvent.VK_E -> action = this::toggleSplit;
         default -> {
         }
       }
@@ -1308,6 +1436,13 @@ final class Younesh extends JFrame implements Sidebar.Actions {
       m.put("Importer les serveurs de ~/.ssh/config", () -> Ssh.importConfig(this, null));
       m.put("Tunnels SSH", () -> Ssh.tunnels(this, null));
       m.put("Nouveau tunnel SSH", () -> Ssh.form(this, null, null));
+    }
+    Store.Session active = store.session(store.activeId);
+    if (active != null) m.put(store.panes.isEmpty() ? "Ouvrir à côté la dernière discussion (Ctrl+Maj+E)" : "Revenir à une seule discussion (Ctrl+Maj+E)", this::toggleSplit);
+    if (store.panes.size() > 1) {
+      m.put("Panneau suivant (Ctrl+Alt+→)", () -> cyclePane(1));
+      m.put("Panneau précédent (Ctrl+Alt+←)", () -> cyclePane(-1));
+      if (active != null) m.put("Fermer le panneau", () -> closePane(active));
     }
     m.put("Nouveau dossier", this::createFolder);
     m.put("Rouvrir la dernière discussion fermée", this::reopenClosed);

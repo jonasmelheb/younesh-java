@@ -527,6 +527,8 @@ final class Sidebar extends JComponent {
     Color bg = null;
     if (attention) bg = Theme.mix(Theme.ORANGE, under, fc != null ? 0.14f : 0.08f);
     else if (active) bg = fc != null ? Theme.mix(fc, under, 0.24f) : t.active;
+    // Visible dans un autre panneau (.session.in-split) : le fond de la discussion active, plus pâle.
+    else if (store.panes.contains(s.id)) bg = Theme.mix(fc != null ? Theme.mix(fc, under, 0.24f) : t.active, under, 0.55f);
     else if (i == hover && !dragging) bg = fc != null ? Theme.mix(fc, under, 0.15f) : t.panel2;
     if (bg != null) {
       g.setColor(bg);
