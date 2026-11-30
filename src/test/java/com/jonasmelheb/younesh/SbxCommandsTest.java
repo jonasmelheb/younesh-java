@@ -196,6 +196,21 @@ class SbxCommandsTest {
       "[{\"host_ip\":\"127.0.0.1\",\"host_port\":60000,\"sandbox_port\":18080,\"protocol\":\"tcp4\"}]").stream().map(SbxCommands.Port::spec).toList());
   }
 
+  // Règle HTTP exacte relevée sur le PC (sbx 0.54.1), avec un id ajouté : bloquer example.org, GET, /v1/**.
+  @Test
+  void anHttpRuleIsANetworkRule() {
+    List<SbxCommands.Rule> rules = SbxCommands.rules("""
+      { "rules": [ { "id": "7c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f", "scope": "sandbox:demo", "resource_type": "http",
+        "decision": "deny", "resources": ["example.org"], "methods": ["GET"],
+        "http_targets": [ { "host": "example.org", "path": "/v1/**" } ], "status": "active", "provenance": { "created_via": "added" } } ] }""");
+    assertNotNull(rules);
+    SbxCommands.Rule r = rules.get(0);
+    assertTrue(r.network());
+    assertTrue(r.removable("demo"));
+    assertEquals("deny", r.decision());
+    assertEquals("GET · /v1/**", r.detail());
+  }
+
   @Test
   void readsAPlainListWithOtherKeyNames() {
     List<SbxCommands.Rule> rules = SbxCommands.rules("""

@@ -237,9 +237,11 @@ final class SbxCommands {
       this(id, resource, decision, "", "", "", detail);
     }
 
-    // Sans type, on la suppose réseau : les anciennes sorties n'avaient que des règles réseau.
+    // Sans type, on la suppose réseau : les anciennes sorties n'avaient que des règles réseau. sbx 0.54 donne le type
+    // « http » à une règle réseau qui a une méthode ou un chemin (--method, --path).
     boolean network() {
-      return type.isEmpty() || type.toLowerCase(Locale.ROOT).startsWith("network");
+      String t = type.toLowerCase(Locale.ROOT);
+      return t.isEmpty() || t.startsWith("network") || t.equals("http");
     }
 
     // Portée globale (« global », comme la version Electron : aussi « all » ou « * »).
@@ -277,7 +279,7 @@ final class SbxCommands {
   private static final List<String> SCOPE_KEYS = List.of("scope", "appliesto", "sandbox");
   private static final List<String> TYPE_KEYS = List.of("type", "kind", "resourcetype");
   private static final List<String> DETAIL_KEYS = List.of("actions", "action", "method", "methods", "path", "paths",
-    "protocol", "protocols", "port", "ports", "status");
+    "protocol", "protocols", "port", "ports");
 
   // Les règles de « sbx policy ls --json » : une liste, une liste emballée dans un objet ({ "rules": […] }), ou des
   // politiques qui contiennent leurs règles. Une règle est un objet qui nomme une adresse ; sa décision peut venir de
@@ -312,6 +314,14 @@ final class SbxCommands {
       for (String k : DETAIL_KEYS) {
         String v = text(o.get(k));
         if (!v.isEmpty() && !detail.contains(v)) detail.add(v);
+      }
+      // Règle HTTP de sbx 0.54 : le chemin est dans http_targets [{ host, path }].
+      JsonElement targets = o.get("httptargets");
+      if (targets != null && targets.isJsonArray()) {
+        for (JsonElement t : targets.getAsJsonArray()) {
+          String path = t.isJsonObject() ? first(keys(t.getAsJsonObject()), List.of("path")) : "";
+          if (!path.isEmpty() && !detail.contains(path)) detail.add(path);
+        }
       }
       String id = first(o, ID_KEYS);
       // provenance.created_via, ou created_via directement dans la règle.
